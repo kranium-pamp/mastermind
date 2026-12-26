@@ -666,3 +666,32 @@ leo: "build dashboards like phonebox or home assistant, colors and actual good d
 ## Tests
 - test/dashboards-test.mjs (self-cleaning): pages CRUD + last-page guard + delete reassigns widgets; theme GET/PUT + validation; templates list + apply replace/append; /widgets/data history arrays present (numbers); config.color validation on PATCH; regressions (widgets, actions, notify, media-clip, input, phone-control, screen, approvals).
 - Release v0.22.0 (versionCode 25), Android only.
+
+---
+
+# Plan v0.23.0 — Task 3.10 Glass design system + own UI elements + HA-style edit mode
+
+leo: "the subtle glassmorphism in phonebox with the home assistant like customibility is what makes it so perfect. i like that the user scrolls through pages they make themselves, implement that with a way of editing the interface and preferably make my own ui elements."
+
+## A. Custom UI kit — `android/app/src/main/java/me/kranium/mastermind/ui/` (new package, own components, NOT stock Material)
+- `Kranium.kt` — palette tokens + custom primitives built from scratch (Box/Canvas/Modifier only, no Material Button/Switch/Slider/AlertDialog):
+  - `GlassCard(modifier, accent?, onClick?, content)`: subtle frosted card — vertical gradient white 0.065→0.03 over the bg, 1dp border white 0.09, radius 24dp, top inner highlight (1dp white 0.12 line inset), soft shadow (black 0.35, 10dp, y+4); accent glow variant (accent at 0.10 radial in the corner); press state scale 0.985 + border brighten.
+  - `GlassSurface` (background): layered radial-gradient glows on the dark canvas (two big soft blobs, accent at 0.10 and secondary at 0.06, no RenderEffect needed → works on Android 10 too) + optional faint noise-free vignette; depth palette keeps navy gradient + cyan glow.
+  - `KraniumButton` (pill, filled accent or glass outline, press animation), `KraniumIconButton` (40dp glass circle), `KraniumSwitch` (custom animated track+knob+glow), `KraniumSlider`, `KraniumChip` (filter chips), `KraniumSegmented`, `KraniumDialog` (glass modal with scrim, custom scrim fade + slide-in), `KraniumNav` (floating glass pill nav bar: 5 icon tabs, active = accent pill + glow + label), `KraniumTextField` (glass input), `Eyebrow`, `PillBar`, `LetterAvatar`, `Sparkline` (gradient fill + last-point dot), `RingGauge` (circular progress w/ rounded cap + track), `StatRow`.
+- Replace stock components across the app's main surfaces (panel renderers, editor, approval overlay, settings, dialogs) with the kit. Material3 stays only for text/theme scaffolding.
+- Glass treatment applies to dark palettes (phonebox, amoled, depth); neumorphism keeps soft-shadow cards (same components, shadow style flag in palette).
+
+## B. Home-Assistant-like edit mode (on-device, live)
+- Panel header gets an "Edit" affordance (pencil chip / long-press on the grid) → Edit mode:
+  - Pages strip on top: chips per page (current highlighted), + add, tap current to rename/icon/delete (reorder via long-press drag or ◀▶), swipe disabled while editing.
+  - Grid: each widget becomes an editable tile with a drag handle (long-press drag to reorder within page, with haptic + animated placement), a size button cycling sm → md → wide, and a ✎ (opens the widget sheet: title, colour swatches, icon glyph, delete). "+ Add widget" tile opens the catalog (search + requires hints). Tap = edit, drag = move.
+  - Bottom bar in edit mode: Undo (local history stack, ≥10 steps) and Done (saves atomically via POST /widgets/layout; shows saving state; error keeps edits + shows retry).
+  - Outside edit mode the panel is read-only and clean: swipe pages, pull-to-refresh, 15s poll, taps navigate.
+- Hub: new `POST /widgets/layout` (can_enroll, single transaction): {pages:[{id?, name, icon?, position}], widgets:[{id, page, position, size, config?}]} → upserts pages (creates missing), updates widget page/position/size/config, deletes widgets not listed? NO — keep delete explicit (existing DELETE); layout only moves/updates/creates pages; validates sizes sm|md|wide, page indices exist. Returns the full layout {pages, widgets}. Also allow PATCH /widgets/:id size (verify) and DELETE already exists.
+
+## C. Theme + defaults
+- Keep 4 palettes; the dark ones get the glass look. Default stays phonebox (glass now). Settings → Appearance shows live glass preview cards.
+
+## Tests
+- test/layout-test.mjs (self-cleaning): POST /widgets/layout atomic reorder (positions + page move + size change), page create/rename via layout, invalid size → 400, unknown widget id → 404/400, can_enroll gate, layout round-trip restores; regressions (dashboards, widgets, approvals, actions, notify, media-clip, input, phone-control, screen); testDebugUnitTest.
+- Release v0.23.0 (versionCode 26), Android only; CHANGELOG '## Task 3.10 — Glass UI kit + HA-style edit mode (v0.23.0)'; docs/PROTOCOL.md v1.16 (layout endpoint).
