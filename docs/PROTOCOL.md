@@ -859,3 +859,56 @@ The atomic save behind the on-device edit mode. Body:
   saving state, error keeps edits and allows retry). Outside edit mode the
   panel is read-only: swipe pages, pull-to-refresh, 15 s poll, tap
   navigation, approval overlay.
+
+## v1.17 (additive — Task 3.11: hub-mediated self-update check)
+
+The Android client no longer calls `api.github.com` unauthenticated (60 req/h
+per IP, shared with CI polling; the old `chog-pamp/mastermind` path 301'd).
+
+### `GET /app/latest` (device auth)
+
+The hub fetches `https://api.github.com/repos/kranium-pamp/mastermind/releases/latest`
+server-side with the GitHub PAT (`GH_TOKEN` env, else
+`~/homelab/rn-kranium-app/.secrets/gh-token`), caches the parsed result in
+`data/app/latest.json` (mode 600) and refreshes it when older than 5 minutes.
+The token is never logged or returned.
+
+Response `200`:
+
+```json
+{
+  "version": "0.24.0",            // tag_name without the leading v
+  "tag": "v0.24.0",
+  "apk_url": "https://github.com/kranium-pamp/mastermind/releases/download/v0.24.0/app-release.apk",
+  "size": 7488975,
+  "published_at": "2026-12-26T14:55:30Z",
+  "notes": "…",                    // release body, first 500 chars
+  "fetched_at": "2026-12-26T15:13:09.947Z",
+  "stale": true                    // only when a stale cache was served
+}
+```
+
+- A cache younger than 5 minutes is served as-is (no GitHub call).
+- If GitHub fails (non-2xx, timeout, missing tag/asset) a stale cache is
+  served with `stale: true`; with no cache at all the hub answers
+  `502 {"error":"release lookup failed"}`.
+- `apk_url` is the `app-release.apk` asset's `browser_download_url` — the
+  download still goes straight to GitHub (the hub does not proxy the APK).
+- Test hook: `APP_RELEASE_REPO` env, or a `data/app/repo` file (one line,
+  `owner/name`) overrides the repo without a restart — used by
+  `test/app-latest-test.mjs` to exercise the stale/502 paths.
+- Auth: any device (same `deviceAuth` as every other REST surface) — 403
+  without the proxy secret or with an unknown CN.
+
+### Android (v0.24.0, versionCode 27)
+
+- `UpdateChecker.hubBase` (set by `MastermindService` and `MainActivity` from
+  `ConfigStore.httpBase()`); `checkLatest()` / `checkLatestConditional()` try
+  `GET {hubBase}/app/latest` over the device's mTLS identity (15 s) first and
+  fall back to the GitHub path (ETag/backoff unchanged) on any failure.
+  `REPO` is corrected to `kranium-pamp/mastermind`.
+- The panel hero shows a small `UPDATE` chip next to the bell while a newer
+  release is known; tapping it opens the update dialog (the same install
+  card). DownloadManager/FileProvider flow unchanged, `apk_url` comes from
+  the hub response. `UpdateChecker.latest` is refreshed after every
+  foreground check.

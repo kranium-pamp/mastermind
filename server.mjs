@@ -1563,6 +1563,122 @@ app.get('/health/auth', { preHandler: deviceAuth }, async (req) => ({
   cn: req.authCn ?? null,
 }));
 
+// --- Task 3.11 (v0.24.0): hub-mediated self-update check -------------------
+// The Android client used to poll api.github.com unauthenticated (60 req/h
+// per IP, shared with CI polling; the old chog-pamp repo path 301'd). The hub
+// now fetches the latest release server-side with the PAT (GH_TOKEN env or the
+// secrets file), caches it in data/app/latest.json (chmod 600, 5 min TTL) and
+// serves authenticated devices. On GitHub failure a stale cache is served with
+// stale:true; only with no cache at all does it answer 502. The token is
+// never logged or returned.
+const APP_LATEST_TTL_MS = 5 * 60 * 1000;
+const APP_LATEST_PATH = join(ROOT, 'data', 'app', 'latest.json');
+const APP_REPO_OVERRIDE_PATH = join(ROOT, 'data', 'app', 'repo');
+const GH_TOKEN_PATH = join(os.homedir(), 'homelab', 'rn-kranium-app', '.secrets', 'gh-token');
+
+// APP_RELEASE_REPO env wins (tests / ops), then a runtime override file
+// (data/app/repo — lets the live hub's test suite point at a bad repo without
+// a restart), then the production repo.
+function appReleaseRepo() {
+  const envRepo = (process.env.APP_RELEASE_REPO || '').trim();
+  if (envRepo) return envRepo;
+  try {
+    const fileRepo = readFileSync(APP_REPO_OVERRIDE_PATH, 'utf8').trim();
+    if (fileRepo) return fileRepo;
+  } catch { /* no override */ }
+  return 'kranium-pamp/mastermind';
+}
+
+function ghToken() {
+  if ((process.env.GH_TOKEN || '').trim()) return process.env.GH_TOKEN.trim();
+  try { return readFileSync(GH_TOKEN_PATH, 'utf8').trim(); } catch { return ''; }
+}
+
+function readAppLatestCache() {
+  try { return JSON.parse(readFileSync(APP_LATEST_PATH, 'utf8')); } catch { return null; }
+}
+
+function writeAppLatestCache(data) {
+  try {
+    mkdirSync(dirname(APP_LATEST_PATH), { recursive: true });
+    writeFileSync(APP_LATEST_PATH, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+    chmodSync(APP_LATEST_PATH, 0o600);
+  } catch (e) {
+    app.log.warn({ err: e.message }, 'app/latest: cache write failed');
+  }
+}
+
+async function fetchAppLatest() {
+  const repo = appReleaseRepo();
+  const token = ghToken();
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'mastermind-hub',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10_000);
+  try {
+    const r = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers, signal: ctrl.signal,
+    });
+    if (!r.ok) throw new Error(`github HTTP ${r.status}`);
+    const j = await r.json();
+    let apkUrl = null, size = null;
+    for (const a of (j.assets || [])) {
+      if (a.name === 'app-release.apk') { apkUrl = a.browser_download_url; size = a.size ?? null; }
+    }
+    const tag = String(j.tag_name || '').trim();
+    const version = tag.replace(/^v/i, '');
+    if (!version || !apkUrl) throw new Error('release missing tag_name or app-release.apk');
+    return {
+      version,
+      tag,
+      apk_url: apkUrl,
+      size,
+      published_at: j.published_at ?? null,
+      notes: String(j.body || '').slice(0, 500),
+      fetched_at: nowIso(),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let appLatestInflight = null;
+async function getAppLatest() {
+  const cached = readAppLatestCache();
+  const age = cached?.fetched_at ? Date.now() - Date.parse(cached.fetched_at) : Infinity;
+  if (cached && age < APP_LATEST_TTL_MS) return cached;
+  if (appLatestInflight) return appLatestInflight;
+  appLatestInflight = (async () => {
+    try {
+      const fresh = await fetchAppLatest();
+      writeAppLatestCache(fresh);
+      return fresh;
+    } catch (e) {
+      if (cached) {
+        app.log.warn({ err: e.message }, 'app/latest: github failed, serving stale cache');
+        return { ...cached, stale: true };
+      }
+      throw e;
+    } finally {
+      appLatestInflight = null;
+    }
+  })();
+  return appLatestInflight;
+}
+
+app.get('/app/latest', { preHandler: deviceAuth }, async (req, reply) => {
+  try {
+    return await getAppLatest();
+  } catch (e) {
+    app.log.warn({ err: e.message }, 'app/latest: no cache and github lookup failed');
+    return reply.code(502).send({ error: 'release lookup failed' });
+  }
+});
+
 // Network health summary (Task 1.3): online = WS heartbeat liveness,
 // reachable = ICMP probe of wg_ip. `probeable` = devices that carry a wg_ip
 // (huawei/samsung sit at NULL and are excluded from probing by design).

@@ -570,6 +570,7 @@ fun ConfigScreen(
     var notifPush by remember { mutableStateOf(MastermindService.recentNotifications) }
     var approvals by remember { mutableStateOf(MastermindService.pendingApprovals) }
     var showNotifs by remember { mutableStateOf(false) }
+    var showUpdate by remember { mutableStateOf(false) } // Task 3.11: hero UPDATE chip → dialog
     var notifMsg by remember { mutableStateOf<String?>(null) }
     fun refreshNotifs() {
         Thread {
@@ -1012,9 +1013,13 @@ fun ConfigScreen(
     // in MastermindService keeps running as before. The receiver turns
     // "download finished" into the system install prompt.
     LaunchedEffect(Unit) {
+        // Task 3.11: hub-first release check (GET /app/latest over mTLS); the
+        // GitHub ETag path stays as the fallback inside UpdateChecker.
+        UpdateChecker.hubBase = ConfigStore.load(ctx).httpBase()
         UpdateChecker.registerReceiver(ctx)
         val info = UpdateChecker.checkLatest()
         if (info != null && UpdateChecker.isNewer(info.version, UpdateChecker.installedVersion(ctx))) {
+            UpdateChecker.latest = info
             update = info
         }
         while (true) {
@@ -1023,6 +1028,7 @@ fun ConfigScreen(
             if (r.info != null &&
                 UpdateChecker.isNewer(r.info.version, UpdateChecker.installedVersion(ctx))
             ) {
+                UpdateChecker.latest = r.info
                 update = r.info
             }
         }
@@ -1079,6 +1085,7 @@ fun ConfigScreen(
                             notifMsg = null
                             refreshNotifs()
                         },
+                        onOpenUpdate = { showUpdate = true },
                         onEditPanel = {
                             showPanelEdit = true
                             widgetsMsg = null
@@ -1400,6 +1407,25 @@ fun ConfigScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                // Task 3.11: the UPDATE chip in the panel hero opens this dialog
+                // (same banner card the panel shows at the top of the grid).
+                val upd = update
+                if (showUpdate && upd != null) {
+                    KraniumDialog(
+                        onDismiss = { showUpdate = false },
+                        title = "Software update",
+                        actions = {
+                            KraniumButton(
+                                text = "Close",
+                                onClick = { showUpdate = false },
+                                kind = KraniumButtonKind.OUTLINE
+                            )
+                        }
+                    ) {
+                        UpdateBanner(upd, onInstall = { showUpdate = false })
                     }
                 }
             }
@@ -2031,6 +2057,7 @@ private fun PanelPage(
     pagerState: PagerState,
     onRefresh: () -> Unit,
     onOpenNotifs: () -> Unit,
+    onOpenUpdate: () -> Unit,
     onEditPanel: () -> Unit,
     onRunAction: (ActionInfo) -> Unit,
     onNewAction: () -> Unit,
@@ -2063,7 +2090,7 @@ private fun PanelPage(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item(key = "header-$pageId", span = { GridItemSpan(maxLineSpan) }) {
-                    PanelHero(deviceId, conn, battery, canEnroll, onOpenNotifs, onEditPanel)
+                    PanelHero(deviceId, conn, battery, canEnroll, update, onOpenNotifs, onOpenUpdate, onEditPanel)
                 }
                 if (page != null) {
                     item(key = "page-$pageId", span = { GridItemSpan(maxLineSpan) }) {
@@ -2141,7 +2168,9 @@ private fun PanelHero(
     conn: ConnState,
     battery: Int?,
     canEnroll: Boolean,
+    update: UpdateChecker.UpdateInfo?,
     onOpenNotifs: () -> Unit,
+    onOpenUpdate: () -> Unit,
     onEditPanel: () -> Unit,
 ) {
     // v0.20.0 PhoneBox hero: status line (green dot · device · battery %),
@@ -2184,6 +2213,15 @@ private fun PanelHero(
                     "▭ ${battery}%",
                     fontSize = 12.sp,
                     color = Pb.Muted
+                )
+            }
+            // Task 3.11: UPDATE chip when the checked release is newer than the
+            // installed build — tap opens the update dialog.
+            if (update != null) {
+                KraniumChip(
+                    text = "UPDATE",
+                    selected = true,
+                    onClick = onOpenUpdate
                 )
             }
             Text(
@@ -2229,7 +2267,7 @@ private fun PanelHero(
 }
 
 @Composable
-private fun UpdateBanner(info: UpdateChecker.UpdateInfo) {
+private fun UpdateBanner(info: UpdateChecker.UpdateInfo, onInstall: () -> Unit = {}) {
     val ctx = LocalContext.current
     GlassCard(accent = Pb.Amber) {
         Row(
@@ -2255,6 +2293,7 @@ private fun UpdateBanner(info: UpdateChecker.UpdateInfo) {
                     UpdateChecker.latest = info
                     UpdateChecker.startDownload(ctx, info.apkUrl)
                     Toast.makeText(ctx, "downloading update…", Toast.LENGTH_SHORT).show()
+                    onInstall()
                 }
             )
         }

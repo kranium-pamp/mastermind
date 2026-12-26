@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit
 // updates — Settings → Apps → Mastermind → Install unknown apps → Allow.
 // We send the user straight to that screen on the first attempt.
 object UpdateChecker {
-    const val REPO = "chog-pamp/mastermind"
+    const val REPO = "kranium-pamp/mastermind" // Task 3.11: was chog-pamp → 301
     const val ACTION_START_DOWNLOAD = "me.kranium.mastermind.START_UPDATE"
     const val DOWNLOAD_FILENAME = "mastermind-update.apk"
     const val UPDATE_NOTIF_ID = 2 // NOTIF_ID (foreground) is 1
@@ -43,6 +43,14 @@ object UpdateChecker {
     // Latest newer release, stored by whoever checked so the notification /
     // banner tap path can reach the APK URL without re-querying.
     @Volatile var latest: UpdateInfo? = null
+
+    // Task 3.11 (v0.24.0): the hub answers GET /app/latest with a PAT-backed,
+    // 5-min-cached release lookup (no unauthenticated GitHub budget on the
+    // phone). Both call sites set hubBase from ConfigStore.httpBase(); the
+    // application context comes from registerReceiver so the hub call can use
+    // the device's mTLS identity (CertAuth). Null hubBase / no cert → GitHub.
+    @Volatile var hubBase: String? = null
+    @Volatile private var appCtx: Context? = null
 
     private var receiverRegistered = false
     private var downloadId = -1L
@@ -71,11 +79,45 @@ object UpdateChecker {
     data class CondResult(val info: UpdateInfo?, val notModified: Boolean, val rateLimited: Boolean)
 
     /**
-     * Conditional release check: sends If-None-Match with the stored ETag;
-     * 304 → notModified (no body parse, no rate-limit cost on GitHub).
-     * 403/429 → rateLimited=true (caller backs off). Never throws.
+     * Task 3.11: hub-mediated lookup — GET {hubBase}/app/latest over the
+     * device's mTLS identity (15 s). Returns null on any failure so callers
+     * fall back to the GitHub path.
      */
-    fun checkLatestConditional(): CondResult = try {
+    private fun checkHub(): UpdateInfo? {
+        val base = hubBase?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
+        val ctx = appCtx ?: return null
+        return try {
+            val http = CertAuth.build(ctx)?.newBuilder()
+                ?.callTimeout(15_000, TimeUnit.MILLISECONDS)
+                ?.build() ?: return null
+            val req = Request.Builder().url("$base/app/latest").get().build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val json = JSONObject(resp.body?.string() ?: return null)
+                val version = json.optString("version").trim().trimStart('v', 'V')
+                val apkUrl = json.optString("apk_url")
+                if (version.isNotEmpty() && apkUrl.isNotEmpty()) UpdateInfo(version, apkUrl) else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Conditional release check: hub-first (mTLS, no ETag needed — the hub
+     * caches), then the GitHub ETag path. 304 → notModified (no body parse, no
+     * rate-limit cost on GitHub). 403/429 → rateLimited=true (caller backs
+     * off). Never throws.
+     */
+    fun checkLatestConditional(): CondResult {
+        checkHub()?.let { info ->
+            rateCleared()
+            return CondResult(info, false, false)
+        }
+        return checkLatestConditionalGithub()
+    }
+
+    private fun checkLatestConditionalGithub(): CondResult = try {
         val http = OkHttpClient.Builder()
             .callTimeout(15_000, TimeUnit.MILLISECONDS)
             .build()
@@ -119,8 +161,14 @@ object UpdateChecker {
         null
     }
 
-    /** Latest release + its app-release.apk download URL, or null on any failure. */
-    fun checkLatest(): UpdateInfo? = try {
+    /** Latest release + its app-release.apk download URL, or null on any failure.
+     *  Task 3.11: hub-first (GET /app/latest over mTLS), GitHub fallback. */
+    fun checkLatest(): UpdateInfo? {
+        checkHub()?.let { return it }
+        return checkLatestGithub()
+    }
+
+    private fun checkLatestGithub(): UpdateInfo? = try {
         val http = OkHttpClient.Builder()
             .callTimeout(15_000, TimeUnit.MILLISECONDS)
             .build()
@@ -161,6 +209,7 @@ object UpdateChecker {
      * update banner before the service has ever run). Idempotent.
      */
     fun registerReceiver(ctx: Context) {
+        appCtx = ctx.applicationContext
         if (receiverRegistered) return
         receiverRegistered = true
         val appCtx = ctx.applicationContext

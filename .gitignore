@@ -25,3 +25,6 @@ android/app/src/main/assets/mind-ca.crt
 android/.kotlin/
 android/app/build/
 android/build/
+
+# Task 3.11 — /app/latest release cache + repo override (runtime state)
+data/app/

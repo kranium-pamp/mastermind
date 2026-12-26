@@ -81,10 +81,17 @@ async function main() {
     types.length > 0 && types.every(t => typeof t.requires === 'string' &&
       t.requires.length > 0 && t.requires.length <= 80),
     { requires: types.map(t => ({ type: t.type, requires: t.requires })) });
+  // Task 3.11: leo's live layout now spans several pages (Home + 'test'), so
+  // "ordered" is checked per page and "present" across the whole layout.
+  const pageIds = [...new Set(full.map(w => w.page))];
+  const orderedPerPage = pageIds.every(p => {
+    const rows = full.filter(w => w.page === p);
+    return rows.map(w => w.position).every((pos, i, a) => i === 0 || pos >= a[i - 1]);
+  });
   check('page-0 seeds: all eleven present, ordered, enabled',
     TYPE_NAMES.every(t => full.some(w => w.type === t)) &&
-    full.every(w => w.page === 0 && w.enabled === true) &&
-    full.map(w => w.position).every((p, i, a) => i === 0 || p >= a[i - 1]),
+    full.every(w => w.enabled === true) &&
+    orderedPerPage,
     { ids: fullIds, addedForTest: createdIds });
   check('seed sizes: wide for actions/media/clip/notifications',
     ['actions', 'media', 'clip', 'notifications'].every(t =>

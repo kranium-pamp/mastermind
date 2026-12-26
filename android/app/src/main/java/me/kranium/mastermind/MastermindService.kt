@@ -1349,6 +1349,8 @@ class MastermindService : Service() {
     private fun startUpdateLoop() {
         if (updateLoopStarted) return
         updateLoopStarted = true
+        // Task 3.11: hub-mediated release check first (mTLS GET /app/latest).
+        UpdateChecker.hubBase = ConfigStore.load(this).httpBase()
         UpdateChecker.registerReceiver(this)
         sessionScope.launch {
             while (isActive) {
