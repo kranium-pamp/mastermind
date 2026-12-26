@@ -45,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -68,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.os.Build
 import java.util.Locale
 
 // --- palette tokens (moved here in v0.23.0 so the kit owns the look) --------
@@ -165,37 +168,95 @@ object Pb {
 
 // --- surface ----------------------------------------------------------------
 
-/** App background: dark canvas + two soft radial glows (accent 0.10, secondary
- *  0.06) — no RenderEffect, so Android 10 renders it too. Depth keeps its
- *  vertical navy gradient under the glows; neumorphism stays flat light. */
+/** Deep-blur backdrop: vivid soft colour blobs (accent, secondary, a third
+ *  hue from the palette, alpha 0.22–0.30, huge radii) drawn on a Canvas and
+ *  then blurred hard. On API 31+ Modifier.blur is a real RenderEffect
+ *  (BlurEffect under the hood); on API < 31 it is a no-op, so the same blobs
+ *  are drawn as wide-stop radial gradients — soft edges, no blur cost, and
+ *  the frosted cards still read because the blobs bleed through them. */
 @Composable
-fun GlassSurface(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+fun BlurredBackdrop(
+    modifier: Modifier = Modifier,
+    strength: Dp = 70.dp,
+    blobAlpha: Float = 1f,
+) {
     val pal = Pb.Palette
-    Box(modifier = modifier.background(pal.bg)) {
-        if (!pal.isLight) {
-            Canvas(Modifier.fillMaxSize()) {
-                val top = pal.gradientTop
-                if (top != null) {
-                    drawRect(
-                        Brush.verticalGradient(listOf(top, pal.gradientBottom ?: pal.bg))
-                    )
-                }
-                drawRect(
-                    Brush.radialGradient(
-                        colors = listOf(pal.accent.copy(alpha = 0.10f), Color.Transparent),
-                        center = Offset(size.width * 0.92f, size.height * 0.04f),
-                        radius = size.width * 0.85f
-                    )
+    if (pal.isLight) {
+        Box(modifier.background(pal.bg))
+        return
+    }
+    val api31 = Build.VERSION.SDK_INT >= 31
+    // Third hue: ram (lavender) reads as a distinct warm/cool counterpoint in
+    // every dark palette; depth's ram is violet, phonebox's is lavender.
+    val third = pal.ram
+    Box(modifier) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (api31) Modifier.blur(strength, BlurredEdgeTreatment.Rectangle)
+                    else Modifier
                 )
-                drawRect(
-                    Brush.radialGradient(
-                        colors = listOf(pal.net.copy(alpha = 0.06f), Color.Transparent),
-                        center = Offset(size.width * 0.02f, size.height * 0.58f),
-                        radius = size.width * 0.95f
-                    )
+        ) {
+            val w = size.width
+            val h = size.height
+            pal.gradientTop?.let { top ->
+                drawRect(Brush.verticalGradient(listOf(top, pal.gradientBottom ?: pal.bg)))
+            }
+            // Blobs: big, overlapping, deliberately saturated so the blur has
+            // something to chew on and the light bleeds through the cards.
+            fun blob(color: Color, alpha: Float, cx: Float, cy: Float, r: Float) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            color.copy(alpha = alpha * blobAlpha),
+                            color.copy(alpha = alpha * 0.55f * blobAlpha),
+                            color.copy(alpha = 0f)
+                        ),
+                        center = Offset(cx, cy),
+                        radius = r
+                    ),
+                    radius = r,
+                    center = Offset(cx, cy)
                 )
             }
+            blob(pal.accent, 0.30f, w * 0.88f, h * 0.08f, w * 0.95f)
+            blob(pal.net, 0.26f, w * 0.05f, h * 0.42f, w * 1.05f)
+            blob(third, 0.24f, w * 0.62f, h * 0.95f, w * 1.0f)
+            if (!api31) {
+                // Wide-stop fallback: the same blobs again with softer,
+                // multi-stop edges so the missing RenderEffect is invisible
+                // as a hard gradient edge.
+                blob(pal.accent, 0.14f, w * 0.88f, h * 0.08f, w * 1.25f)
+                blob(pal.net, 0.12f, w * 0.05f, h * 0.42f, w * 1.35f)
+                blob(third, 0.10f, w * 0.62f, h * 0.95f, w * 1.3f)
+            }
         }
+        // Faint vignette keeps the edges of the screen grounded.
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.28f)),
+                    center = Offset(size.width / 2f, size.height / 2f),
+                    radius = size.width * 0.95f
+                )
+            )
+        }
+    }
+}
+
+/** Backdrop blur state: KraniumDialog bumps this while open so the root can
+ *  blur the activity content behind the dialog window (true "dim + blur"
+ *  scrim on API 31+; plain dim on older devices). */
+object BackdropState {
+    var openDialogs by mutableStateOf(0)
+}
+
+/** App background: the deep-blurred backdrop. */
+@Composable
+fun GlassSurface(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    Box(modifier = modifier) {
+        BlurredBackdrop(Modifier.fillMaxSize())
         content()
     }
 }
@@ -224,13 +285,15 @@ fun GlassCard(
     val borderColor = when {
         pal.neo && pressed -> Color(0xFFFFFFFF)
         pal.neo -> Color(0xCCFFFFFF)
-        pressed -> accent?.copy(alpha = 0.55f) ?: Color.White.copy(alpha = 0.22f)
-        else -> Color.White.copy(alpha = 0.09f)
+        pressed -> accent?.copy(alpha = 0.55f) ?: Color.White.copy(alpha = 0.28f)
+        else -> Color.White.copy(alpha = 0.12f)
     }
     val bgBrush = if (pal.neo) {
         Brush.verticalGradient(listOf(pal.card, pal.card))
     } else {
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.065f), Color.White.copy(alpha = 0.03f)))
+        // Deep-blur frosted look: the backdrop is already blurred, so a thin
+        // white gradient over it reads as glass with the blobs bleeding through.
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.075f), Color.White.copy(alpha = 0.035f)))
     }
     Column(
         modifier = modifier
@@ -597,6 +660,12 @@ fun KraniumDialog(
 ) {
     var shown by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(Unit) { shown = true }
+    // v0.23.0 deep blur: while a dialog is open the root blurs the activity
+    // content behind this window (Modifier.blur on API 31+, dim-only on <31).
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        BackdropState.openDialogs += 1
+        onDispose { BackdropState.openDialogs -= 1 }
+    }
     val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(180), label = "dlgAlpha")
     val slide by animateDpAsState(if (shown) 0.dp else 24.dp, tween(220), label = "dlgSlide")
     Dialog(

@@ -836,11 +836,19 @@ The atomic save behind the on-device edit mode. Body:
   `KraniumSegmented`, `KraniumDialog`, `KraniumNav`, `KraniumTextField`,
   `Eyebrow`, `PillBar`, `LetterAvatar`, `Sparkline`, `RingGauge`, `StatRow`.
   No Material Button/Switch/Slider/AlertDialog/TextField/Chip in the main
-  surfaces. Dark palettes (phonebox / amoled / depth) get glass cards
-  (white 0.065→0.03 gradient, 1dp white 0.09 border, 24dp radius, top inner
-  highlight, accent corner glow, press scale 0.985); neumorphism keeps the
-  soft-shadow card style. The surface draws two radial glows (accent 0.10,
-  secondary 0.06) — no RenderEffect, so Android 10 renders it.
+  surfaces. Deep-blur glass: `BlurredBackdrop` paints vivid soft colour blobs
+  (accent, secondary, lavender; alpha 0.24–0.30) and blurs them with
+  `Modifier.blur(70.dp)` — a real RenderEffect/BlurEffect on API 31+ (the
+  GrapheneOS/Android 17 path) — with wide-stop radial gradients as the API < 31
+  fallback. Dark palettes (phonebox / amoled / depth) get glass cards
+  (white 0.075→0.035 gradient over the blurred backdrop, 1dp white 0.12
+  border, 24dp radius, top inner highlight, accent corner glow, press scale
+  0.985); neumorphism keeps the soft-shadow card style. While a KraniumDialog
+  is open the root blurs the activity content behind the dialog window (dim +
+  blur scrim on API 31+; dim-only on older devices).
+- Identity guard: the Device ID is locked to the certificate CN (read-only
+  field + auto-repair of a diverged stored id) and the WS close reason /
+  HTTP failure code are surfaced in the status line.
 - Edit mode: panel header pencil chip (`Edit`) or long-press the grid (only
   `can_enroll`). Pages strip (chips, current highlighted, tap current →
   rename/icon/order/delete, `+ Add`), editable tiles with a drag handle

@@ -100,6 +100,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -441,6 +443,12 @@ class MainActivity : ComponentActivity() {
         // foreground WS service immediately (no "Save & connect" tap needed).
         // Respects existing config only — a fresh install (nothing saved)
         // waits for Connection setup, exactly as before.
+        // v0.23.0: repair a Device ID that diverged from the certificate CN
+        // before the service starts (the hub compares hello.device with CN).
+        CertAuth.enrolledId(this)?.let { cn ->
+            val c = ConfigStore.load(this)
+            if (c.deviceId != cn) ConfigStore.save(this, ClientConfig(c.hubUrl, cn))
+        }
         if (ConfigStore.hasConfig(this)) {
             startForegroundService(Intent(this, MastermindService::class.java))
         }
@@ -469,7 +477,14 @@ class MainActivity : ComponentActivity() {
                     Surface(
                         modifier = Modifier
                             .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.safeDrawing),
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            // v0.23.0 deep blur: a KraniumDialog open blurs the
+                            // whole surface behind its window (API 31+).
+                            .then(
+                                if (BackdropState.openDialogs > 0) Modifier.blur(
+                                    18.dp, BlurredEdgeTreatment.Rectangle
+                                ) else Modifier
+                            ),
                         color = Color.Transparent
                     ) {
                         ConfigScreen(
@@ -494,8 +509,11 @@ fun ConfigScreen(
     onThemeId: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
+    // v0.23.0: the certificate CN is the hub identity. When a cert is present
+    // the Device ID is locked to it (the hub closes 4401 on mismatch).
+    val lockedId = remember { CertAuth.enrolledId(ctx) }
     var hubUrl by remember { mutableStateOf(ConfigStore.load(ctx).hubUrl) }
-    var deviceId by remember { mutableStateOf(ConfigStore.load(ctx).deviceId) }
+    var deviceId by remember { mutableStateOf(lockedId ?: ConfigStore.load(ctx).deviceId) }
     var status by remember { mutableStateOf(MastermindService.status) }
     var caps by remember { mutableStateOf(MastermindService.caps) }
     var update by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
@@ -937,6 +955,15 @@ fun ConfigScreen(
     // enroller) is itself the signal that hides the Trust section + Enroll.
     LaunchedEffect(Unit) { refreshTrust(); refreshShares(); refreshClips(); refreshActions(); refreshWidgets(); refreshWidgetData() }
 
+    // v0.23.0: if the saved Device ID diverged from the certificate CN (leo
+    // edited it while disconnected), repair it once on open.
+    LaunchedEffect(Unit) {
+        if (lockedId != null) {
+            val c = ConfigStore.load(ctx)
+            if (c.deviceId != lockedId) ConfigStore.save(ctx, ClientConfig(c.hubUrl, lockedId))
+        }
+    }
+
     // Task 3.9: pull the hub theme + templates once on open. The hub theme is
     // authoritative; when it differs from the cached one, switch immediately.
     LaunchedEffect(Unit) {
@@ -1173,7 +1200,7 @@ fun ConfigScreen(
                         onHubUrl = { hubUrl = it },
                         onDeviceId = { deviceId = it },
                         onSaveConnect = {
-                            ConfigStore.save(ctx, ClientConfig(hubUrl, deviceId))
+                            ConfigStore.save(ctx, ClientConfig(hubUrl, lockedId ?: deviceId))
                             Toast.makeText(ctx, "config saved", Toast.LENGTH_SHORT).show()
                             ctx.startForegroundService(Intent(ctx, MastermindService::class.java))
                         },
@@ -1266,6 +1293,7 @@ fun ConfigScreen(
                             screenActive = false
                         },
                         onRefreshTrust = { refreshTrust() },
+                        lockedId = lockedId,
                         themeId = themeId,
                         themeMsg = themeMsg,
                         onThemeId = { id -> pickTheme(id) }
@@ -4220,6 +4248,7 @@ private fun SettingsPage(
     onShareScreen: () -> Unit,
     onStopScreen: () -> Unit,
     onRefreshTrust: () -> Unit,
+    lockedId: String? = null,
     themeId: String = "phonebox",
     themeMsg: String? = null,
     onThemeId: (String) -> Unit = {},
@@ -4553,11 +4582,26 @@ private fun SettingsPage(
                             onValueChange = onHubUrl,
                             label = "Hub URL (ws://host:port/ws)"
                         )
-                        KraniumTextField(
-                            value = deviceId,
-                            onValueChange = onDeviceId,
-                            label = "Device ID"
-                        )
+                        if (lockedId != null) {
+                            // v0.23.0: the cert CN is the hub identity — a
+                            // different Device ID would be closed with 4401.
+                            KraniumTextField(
+                                value = lockedId,
+                                onValueChange = {},
+                                label = "Device ID"
+                            )
+                            Text(
+                                "locked to your certificate: $lockedId",
+                                color = Pb.Muted,
+                                fontSize = 11.sp
+                            )
+                        } else {
+                            KraniumTextField(
+                                value = deviceId,
+                                onValueChange = onDeviceId,
+                                label = "Device ID"
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             KraniumButton(
                                 text = "Save & connect",

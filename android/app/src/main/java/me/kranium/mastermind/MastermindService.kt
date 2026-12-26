@@ -301,14 +301,18 @@ class MastermindService : Service() {
         var hbJob: Job? = null
         // Cert bundle present → the cert IS the identity (no header). Legacy
         // builds keep x-client-cn (transition mode until the hub cutover).
+        // Task 3.10 (v0.23.0): the cert CN is the hub identity — the hello
+        // `device` must match it (hub closes 4401 on mismatch). Falls back to
+        // the configured id only for legacy header builds.
+        val identity = CertAuth.enrolledId(this) ?: cfg.deviceId
         val rb = Request.Builder().url(cfg.wsUrl())
-        if (!certMode) rb.header("x-client-cn", cfg.deviceId)
+        if (!certMode) rb.header("x-client-cn", identity)
         val ws = http.newWebSocket(
             rb.build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     // Handshake: hello within 5s of connect (hub closes 4401 otherwise).
-                    webSocket.send(helloFrame(cfg.deviceId))
+                    webSocket.send(helloFrame(identity))
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -316,11 +320,19 @@ class MastermindService : Service() {
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    // v0.23.0: surface WHY the hub closed the socket (e.g.
+                    // 4401 — device identity mismatch) in the status line and
+                    // notification instead of a bare retry.
+                    lastError = if (reason.isNotBlank()) "closed $code — $reason"
+                    else "closed $code"
                     inbound.trySend(CLOSED)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    lastError = t.message ?: ("http " + (response?.code ?: 0))
+                    // v0.23.0: include the HTTP code when there was a response
+                    // (e.g. 403 from the proxy / TLS layer).
+                    val msg = t.message ?: "connection failed"
+                    lastError = if (response != null) "$msg (http ${response.code})" else msg
                     inbound.trySend(CLOSED)
                 }
             }

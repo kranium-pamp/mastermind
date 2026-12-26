@@ -59,6 +59,36 @@ object CertAuth {
         ctx.assets.open(P12_ASSET).use { true }
     }.getOrDefault(false)
 
+    /** Task 3.10 (v0.23.0): the CN this device will present to the hub — the
+     *  enrolled certificate first, else the CI-bundled p12. Null when no cert
+     *  identity exists (legacy x-client-cn builds). The hub compares the hello
+     *  `device` with this CN, so the Device ID field must never diverge. */
+    fun enrolledId(ctx: Context): String? = try {
+        val cf = CertificateFactory.getInstance("X.509")
+        val cert: X509Certificate? = when {
+            enrolledPresent(ctx) -> cf
+                .generateCertificates(File(enrollDir(ctx), ENROLL_CERT).inputStream())
+                .toList().mapNotNull { it as? X509Certificate }
+                .let { list -> list.firstOrNull { it.subjectX500Principal != it.issuerX500Principal } ?: list.firstOrNull() }
+            bundlePresent(ctx) -> {
+                val ks = KeyStore.getInstance("PKCS12").apply {
+                    load(ctx.assets.open(P12_ASSET), P12_PASS.toCharArray())
+                }
+                val certs = ks.aliases().asSequence().mapNotNull { a ->
+                    ks.getCertificate(a) as? X509Certificate
+                }.toList()
+                certs.firstOrNull { it.subjectX500Principal != it.issuerX500Principal } ?: certs.firstOrNull()
+            }
+            else -> null
+        }
+        cert?.let { c ->
+            Regex("(?:^|,)\\s*CN=([^,]+)")
+                .find(c.subjectX500Principal.name)?.groupValues?.get(1)?.trim()
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     /** OkHttp client with the mTLS identity, or null when no identity → legacy. */
     fun build(ctx: Context): OkHttpClient? = tls(ctx)?.let { (ssl, tm) ->
         try {
