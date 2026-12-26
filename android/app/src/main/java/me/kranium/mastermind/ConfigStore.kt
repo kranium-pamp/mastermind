@@ -82,6 +82,18 @@ object ConfigStore {
         prefs(ctx).edit().putBoolean(KEY_CLIP_SYNC, on).apply()
     }
 
+    // --- Task 3.9 (v0.22.0) theme palette cache ------------------------------
+    // The hub (settings.theme) is the source of truth; this cache only makes
+    // the first frame paint with the right palette before the hub answers.
+    private const val KEY_THEME = "theme_palette"
+
+    fun theme(ctx: Context): String =
+        prefs(ctx).getString(KEY_THEME, "phonebox") ?: "phonebox"
+
+    fun setTheme(ctx: Context, id: String) {
+        prefs(ctx).edit().putString(KEY_THEME, id).apply()
+    }
+
     // --- Task 3.1 notification mirror toggle --------------------------------
     // Default OFF — the NotificationListener grant is a separate manual step
     // anyway; the toggle lets the user pause mirroring without revoking it.

@@ -27,12 +27,17 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -89,12 +94,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -114,6 +126,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.json.JSONArray
@@ -178,55 +191,155 @@ private val StateOnline = Color(0xFF6EE7A0)
 private val StateReconnecting = Color(0xFFFFB454)
 private val StateStopped = Color(0xFF8B938F)
 
-// --- Task 3.7 (v0.20.0): PhoneBox-look design tokens -------------------------
-// Applied app-wide: near-black green-tinted bg, #161C19 cards with a hairline
-// #232B26 border, muted #8B938F secondary text, hot pink as the single neon
-// accent, plus per-metric accents for the progress bars.
-private object Pb {
-    val Bg = Color(0xFF0B100E)
-    val Card = Color(0xFF161C19)
-    val Border = Color(0xFF232B26)
-    val Track = Color(0xFF1F2723)
-    val Muted = Color(0xFF8B938F)
-    val Text = Color(0xFFFFFFFF)
-    val Pink = Color(0xFFFF4D8F)
-    val Teal = Color(0xFF3DD6C6)
-    val Green = Color(0xFF6EE7A0)
-    val Lavender = Color(0xFFB79CFF)
-    val Amber = Color(0xFFFFB454)
-    val Blue = Color(0xFFA9C7FF)
+// --- Task 3.9 (v0.22.0): theme palettes --------------------------------------
+// Four coherent app-wide palettes, selected on the hub (PUT /settings/theme)
+// and cached locally so the first frame is already right. Every colour a
+// composable draws comes from the active palette — no hardcoded hex in the
+// renderers. Pb exposes the active palette as snapshot-backed getters, so a
+// palette change recomposes every reader automatically.
+private data class ThemePalette(
+    val id: String,
+    val name: String,
+    val blurb: String,
+    val bg: Color,
+    val card: Color,
+    val border: Color,
+    val track: Color,
+    val text: Color,
+    val muted: Color,
+    val accent: Color,
+    val cpu: Color,
+    val ram: Color,
+    val net: Color,
+    val disk: Color,
+    val green: Color,
+    val amber: Color,
+    val isLight: Boolean = false,
+    val onAccent: Color = Color(0xFFFFFFFF),
+    val gradientTop: Color? = null,
+    val gradientBottom: Color? = null,
+    val glass: Boolean = false,
+    val neo: Boolean = false,
+)
+
+private object ThemePalettes {
+    // PhoneBox — the v0.20 look: near-black green-tinted bg, hot pink accent.
+    val phonebox = ThemePalette(
+        id = "phonebox", name = "PhoneBox", blurb = "Near-black, hot pink",
+        bg = Color(0xFF0B100E), card = Color(0xFF161C19), border = Color(0xFF232B26),
+        track = Color(0xFF1F2723), text = Color(0xFFFFFFFF), muted = Color(0xFF8B938F),
+        accent = Color(0xFFFF4D8F), cpu = Color(0xFFFF4D8F), ram = Color(0xFFB79CFF),
+        net = Color(0xFF3DD6C6), disk = Color(0xFFA9C7FF),
+        green = Color(0xFF6EE7A0), amber = Color(0xFFFFB454),
+    )
+    // AMOLED — pure black, true-black cards, same pink accent.
+    val amoled = ThemePalette(
+        id = "amoled", name = "AMOLED", blurb = "True black, battery saver",
+        bg = Color(0xFF000000), card = Color(0xFF0A0A0A), border = Color(0xFF1E1E1E),
+        track = Color(0xFF151515), text = Color(0xFFFFFFFF), muted = Color(0xFF9A9AA0),
+        accent = Color(0xFFFF4D8F), cpu = Color(0xFFFF4D8F), ram = Color(0xFFB79CFF),
+        net = Color(0xFF3DD6C6), disk = Color(0xFFA9C7FF),
+        green = Color(0xFF6EE7A0), amber = Color(0xFFFFB454),
+    )
+    // Neumorphism — light soft-surface theme: same-colour cards lifted by soft
+    // dual shadows (dark below, white highlight border), blue accent, dark text.
+    val neumorphism = ThemePalette(
+        id = "neumorphism", name = "Neumorphism", blurb = "Soft light, blue accent",
+        bg = Color(0xFFE6E9EF), card = Color(0xFFE6E9EF), border = Color(0xFFFFFFFF),
+        track = Color(0xFFD5DAE3), text = Color(0xFF2A2F36), muted = Color(0xFF5F6673),
+        accent = Color(0xFF3B82F6), cpu = Color(0xFF3B82F6), ram = Color(0xFF7C3AED),
+        net = Color(0xFF0D9488), disk = Color(0xFF2563EB),
+        green = Color(0xFF16A34A), amber = Color(0xFFB45309),
+        isLight = true, onAccent = Color(0xFFFFFFFF), neo = true,
+    )
+    // Depth — deep navy vertical gradient with translucent glass cards.
+    val depth = ThemePalette(
+        id = "depth", name = "Depth", blurb = "Navy gradient, glass cards",
+        bg = Color(0xFF0A1224), card = Color(0x14FFFFFF), border = Color(0x24FFFFFF),
+        track = Color(0x1FFFFFFF), text = Color(0xFFF8FAFC), muted = Color(0xFF94A3B8),
+        accent = Color(0xFF22D3EE), cpu = Color(0xFF22D3EE), ram = Color(0xFFA78BFA),
+        net = Color(0xFF34D399), disk = Color(0xFF60A5FA),
+        green = Color(0xFF34D399), amber = Color(0xFFFBBF24),
+        gradientTop = Color(0xFF0A1224), gradientBottom = Color(0xFF0F1B33), glass = true,
+    )
+    val all = listOf(phonebox, amoled, neumorphism, depth)
+    fun byId(id: String?): ThemePalette = all.firstOrNull { it.id == id } ?: phonebox
 }
 
-private val MastermindDark = darkColorScheme(
-    primary = Pb.Pink,
-    onPrimary = Color(0xFFFFFFFF),
+private object Pb {
+    private var pal by mutableStateOf(ThemePalettes.phonebox)
+    fun apply(p: ThemePalette) { pal = p }
+    val Palette get() = pal
+    val Bg get() = pal.bg
+    val Card get() = pal.card
+    val Border get() = pal.border
+    val Track get() = pal.track
+    val Muted get() = pal.muted
+    val Text get() = pal.text
+    val Pink get() = pal.accent
+    val Teal get() = pal.net
+    val Green get() = pal.green
+    val Lavender get() = pal.ram
+    val Amber get() = pal.amber
+    val Blue get() = pal.disk
+    val OnAccent get() = pal.onAccent
+    val Neo get() = pal.neo
+    val Glass get() = pal.glass
+}
+
+private fun schemeFor(p: ThemePalette) = if (p.isLight) lightColorScheme(
+    primary = p.accent,
+    onPrimary = p.onAccent,
+    primaryContainer = Color(0xFFD6E4FF),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = p.net,
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = p.track,
+    onSecondaryContainer = p.text,
+    tertiary = p.ram,
+    onTertiary = Color(0xFFFFFFFF),
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D),
+    background = p.bg,
+    onBackground = p.text,
+    surface = p.card,
+    onSurface = p.text,
+    surfaceVariant = p.track,
+    onSurfaceVariant = p.muted,
+    outline = Color(0xFFCBD1DC),
+    outlineVariant = Color(0xFFD7DBE4)
+) else darkColorScheme(
+    primary = p.accent,
+    onPrimary = p.onAccent,
     primaryContainer = Color(0xFF3A1F2C),
     onPrimaryContainer = Color(0xFFFFD9E6),
-    secondary = Pb.Teal,
+    secondary = p.net,
     onSecondary = Color(0xFF062B27),
-    secondaryContainer = Pb.Track,
-    onSecondaryContainer = Pb.Text,
-    tertiary = Pb.Lavender,
+    secondaryContainer = p.track,
+    onSecondaryContainer = p.text,
+    tertiary = p.ram,
     onTertiary = Color(0xFF20123B),
     error = Color(0xFFFF6B7A),
     onError = Color(0xFF2B0006),
     errorContainer = Color(0xFF4A1219),
     onErrorContainer = Color(0xFFFFDAD6),
-    background = Pb.Bg,
-    onBackground = Pb.Text,
-    surface = Pb.Card,
-    onSurface = Pb.Text,
-    surfaceVariant = Pb.Card,
-    onSurfaceVariant = Pb.Muted,
-    outline = Pb.Border,
-    outlineVariant = Pb.Border
+    background = p.bg,
+    onBackground = p.text,
+    surface = p.card,
+    onSurface = p.text,
+    surfaceVariant = p.card,
+    onSurfaceVariant = p.muted,
+    outline = p.border,
+    outlineVariant = p.border
 )
 
 @Composable
-fun MastermindTheme(content: @Composable () -> Unit) {
-    // v0.20.0: the app-wide PhoneBox look always wins over dynamic color /
-    // system light mode — the tokens above are the design.
-    MaterialTheme(colorScheme = MastermindDark, content = content)
+private fun MastermindTheme(palette: ThemePalette = ThemePalettes.byId(null), content: @Composable () -> Unit) {
+    // v0.22.0: the selected palette always wins over dynamic color / system
+    // light mode — the tokens above are the design.
+    MaterialTheme(colorScheme = schemeFor(palette), content = content)
 }
 
 // --- Task 3.7 (v0.20.0): PhoneBox primitives ---------------------------------
@@ -313,7 +426,7 @@ private fun SegmentedToggle(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (sel) Color(0xFFEDF3EF) else Color.Transparent)
+                    .background(if (sel) Pb.Text else Color.Transparent)
                     .clickable { onSelect(label == left) }
                     .padding(horizontal = 14.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center
@@ -404,9 +517,16 @@ private fun SectionCard(
     admin: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val shape = RoundedCornerShape(20.dp)
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().then(
+            if (Pb.Neo) Modifier.shadow(
+                8.dp, shape, clip = false,
+                ambientColor = Color(0x33202A3A), spotColor = Color(0x44202A3A)
+            ) else Modifier
+        ),
+        shape = shape,
+        border = BorderStroke(1.dp, if (Pb.Neo) Color(0xCCFFFFFF) else Pb.Border),
         colors = CardDefaults.cardColors(
             containerColor = if (admin) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
             else MaterialTheme.colorScheme.surface,
@@ -463,6 +583,12 @@ private fun BottomPillNav(selected: NavTab, onSelect: (NavTab) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
+            .then(
+                if (Pb.Neo) Modifier.shadow(
+                    8.dp, RoundedCornerShape(999.dp), clip = false,
+                    ambientColor = Color(0x33202A3A), spotColor = Color(0x44202A3A)
+                ) else Modifier
+            )
             .clip(RoundedCornerShape(999.dp))
             .background(Pb.Card)
             .border(1.dp, Pb.Border, RoundedCornerShape(999.dp))
@@ -504,6 +630,37 @@ private fun BottomPillNav(selected: NavTab, onSelect: (NavTab) -> Unit) {
     }
 }
 
+// Task 3.9: PhoneBox-style page indicator — active page is a glowing accent
+// pill, inactive pages are small muted dots; tapping a dot scrolls the pager.
+@Composable
+private fun PageDots(pager: PagerState, count: Int) {
+    val scope = rememberCoroutineScope()
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for (i in 0 until count) {
+            val active = pager.currentPage == i
+            val shape = RoundedCornerShape(999.dp)
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 3.dp)
+                    .size(width = if (active) 22.dp else 6.dp, height = 6.dp)
+                    .then(
+                        if (active) Modifier.shadow(
+                            8.dp, shape, clip = false,
+                            ambientColor = Pb.Pink, spotColor = Pb.Pink
+                        ) else Modifier
+                    )
+                    .clip(shape)
+                    .background(if (active) Pb.Pink else Pb.Muted.copy(alpha = 0.35f))
+                    .clickable { scope.launch { pager.animateScrollToPage(i) } }
+            )
+        }
+    }
+}
+
 // Mastermind Android client — config screen (Task 1.4b).
 // Hub URL + device id, persisted via ConfigStore (SharedPreferences); the
 // foreground WS service is started/stopped from here.
@@ -532,16 +689,43 @@ class MainActivity : ComponentActivity() {
             intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         } else null
         setContent {
-            MastermindTheme {
+            // Task 3.9 (v0.22.0): the palette lives here so every surface
+            // (Material scheme + Pb tokens) switches app-wide in one place.
+            var themeId by remember { mutableStateOf(ConfigStore.theme(this)) }
+            val pal = ThemePalettes.byId(themeId)
+            Pb.apply(pal)
+            MastermindTheme(pal) {
                 // Task 2.2 insets fix: safeDrawing padding at the root so
                 // content no longer draws under the status bar or the
                 // gesture/nav bars (the pill nav sits inside it too).
-                Surface(
+                // Depth palette paints a vertical navy gradient behind
+                // translucent glass cards; other palettes paint their bg.
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .then(
+                            if (pal.gradientTop != null) Modifier.background(
+                                Brush.verticalGradient(
+                                    listOf(pal.gradientTop, pal.gradientBottom ?: pal.bg)
+                                )
+                            ) else Modifier.background(pal.bg)
+                        )
                 ) {
-                    ConfigScreen(incomingUri = incoming)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.safeDrawing),
+                        color = Color.Transparent
+                    ) {
+                        ConfigScreen(
+                            incomingUri = incoming,
+                            themeId = themeId,
+                            onThemeId = { id ->
+                                ConfigStore.setTheme(applicationContext, id)
+                                themeId = id
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -549,7 +733,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun ConfigScreen(incomingUri: Uri? = null) {
+fun ConfigScreen(
+    incomingUri: Uri? = null,
+    themeId: String = "phonebox",
+    onThemeId: (String) -> Unit = {},
+) {
     val ctx = LocalContext.current
     var hubUrl by remember { mutableStateOf(ConfigStore.load(ctx).hubUrl) }
     var deviceId by remember { mutableStateOf(ConfigStore.load(ctx).deviceId) }
@@ -570,6 +758,12 @@ fun ConfigScreen(incomingUri: Uri? = null) {
     var widgetsMsg by remember { mutableStateOf<String?>(null) }
     var widgetsRefreshing by remember { mutableStateOf(false) }
     var showPanelEdit by remember { mutableStateOf(false) }
+    // Task 3.9 (v0.22.0): pager pages + templates. Pages come from GET /pages;
+    // the pager state lives here so the dots row above the nav can drive it.
+    var pages by remember { mutableStateOf<List<Dash.Page>>(emptyList()) }
+    var templates by remember { mutableStateOf<List<Dash.Template>>(emptyList()) }
+    var themeMsg by remember { mutableStateOf<String?>(null) }
+    val panelPager = rememberPagerState(initialPage = 0, pageCount = { pages.size.coerceAtLeast(1) })
     // Task 3.2 (v1.9): the PEERS Control screen target (null = PEERS list).
     var controlTarget by rememberSaveable { mutableStateOf<String?>(null) }
     // Task 3.3 (v1.10): the PEERS View screen target (fullscreen viewer).
@@ -856,6 +1050,7 @@ fun ConfigScreen(incomingUri: Uri? = null) {
             } else if (widgets == null) {
                 widgets = emptyList()
             }
+            Dash.pages(ctx)?.let { pages = it }
         }.start()
     }
 
@@ -865,20 +1060,21 @@ fun ConfigScreen(incomingUri: Uri? = null) {
         }.start()
     }
 
-    // Pull-to-refresh: layout + payload together, spinner cleared when done.
+    // Pull-to-refresh: layout + pages + payload together, spinner cleared when done.
     fun refreshPanel() {
         widgetsRefreshing = true
         Thread {
             Widgets.list(ctx)?.let { widgetTypes = it.first; widgets = it.second }
+            Dash.pages(ctx)?.let { pages = it }
             Widgets.data(ctx)?.let { widgetData = it }
             widgetsRefreshing = false
         }.start()
     }
 
     // Widget manager mutations (server-persisted; errors land in widgetsMsg).
-    fun widgetAdd(type: String) {
+    fun widgetAdd(type: String, pageId: Int) {
         Thread {
-            val err = Widgets.create(ctx, type, null)
+            val err = Widgets.create(ctx, type, null, pageId)
             widgetsMsg = err
             refreshWidgets()
         }.start()
@@ -886,14 +1082,19 @@ fun ConfigScreen(incomingUri: Uri? = null) {
 
     fun widgetMove(w: Widgets.Widget, delta: Int) {
         val cur = widgets ?: return
-        val list = cur.toMutableList()
-        val i = list.indexOfFirst { it.id == w.id }
+        // Move within the widget's own page only: pages are contiguous in the
+        // hub's ORDER BY page, position, id list.
+        val same = cur.filter { it.page == w.page }
+        val i = same.indexOfFirst { it.id == w.id }
         val j = i + delta
-        if (i < 0 || j < 0 || j >= list.size) return
-        val tmp = list[i]; list[i] = list[j]; list[j] = tmp
-        widgets = list
+        if (i < 0 || j < 0 || j >= same.size) return
+        val swapped = same.toMutableList()
+        val tmp = swapped[i]; swapped[i] = swapped[j]; swapped[j] = tmp
+        val pageOrder = cur.map { it.page }.distinct()
+        val newList = pageOrder.flatMap { p -> if (p == w.page) swapped else cur.filter { it.page == p } }
+        widgets = newList
         Thread {
-            val err = Widgets.reorder(ctx, list.map { it.id })
+            val err = Widgets.reorder(ctx, newList.map { it.id })
             if (err != null) widgetsMsg = err
             refreshWidgets()
         }.start()
@@ -915,6 +1116,57 @@ fun ConfigScreen(incomingUri: Uri? = null) {
         }.start()
     }
 
+    // Per-widget accent: rewrite the config with color set (or removed).
+    fun widgetSetColor(w: Widgets.Widget, color: String?) {
+        val cfg = JSONObject(w.config.toString())
+        if (color == null) cfg.remove("color") else cfg.put("color", color)
+        Thread {
+            val err = Widgets.update(ctx, w.id, JSONObject().put("config", cfg))
+            widgetsMsg = err
+            refreshWidgets()
+        }.start()
+    }
+
+    // Page CRUD (editor): every write refreshes pages + widgets (delete moves
+    // the deleted page's widgets to page 0).
+    fun pageAdd(name: String, icon: String) {
+        Thread {
+            widgetsMsg = Dash.createPage(ctx, name, icon)
+            refreshWidgets()
+        }.start()
+    }
+
+    fun pageRename(p: Dash.Page, name: String, icon: String) {
+        Thread {
+            widgetsMsg = Dash.updatePage(ctx, p.id, name, icon)
+            refreshWidgets()
+        }.start()
+    }
+
+    fun pageDelete(p: Dash.Page) {
+        Thread {
+            widgetsMsg = Dash.deletePage(ctx, p.id)
+            refreshWidgets()
+        }.start()
+    }
+
+    fun applyTemplate(id: String, mode: String) {
+        Thread {
+            widgetsMsg = Dash.applyTemplate(ctx, id, mode)
+            refreshWidgets()
+        }.start()
+    }
+
+    // Theme: optimistic local switch, then PUT /settings/theme (hub is truth).
+    fun pickTheme(id: String) {
+        themeMsg = null
+        onThemeId(id)
+        Thread {
+            val err = Dash.setTheme(ctx, id)
+            themeMsg = err
+        }.start()
+    }
+
     fun runAction(a: ActionInfo) {
         if (a.destructive && ConfigStore.hasLocalPin(ctx)) {
             pinFor = PinRequest(a.label, a, null)
@@ -929,6 +1181,22 @@ fun ConfigScreen(incomingUri: Uri? = null) {
     // Fetch the trust state once on open: a 403 (this device is not an
     // enroller) is itself the signal that hides the Trust section + Enroll.
     LaunchedEffect(Unit) { refreshTrust(); refreshShares(); refreshClips(); refreshActions(); refreshWidgets(); refreshWidgetData() }
+
+    // Task 3.9: pull the hub theme + templates once on open. The hub theme is
+    // authoritative; when it differs from the cached one, switch immediately.
+    LaunchedEffect(Unit) {
+        Thread {
+            Dash.theme(ctx)?.let { t -> if (t != themeId) onThemeId(t) }
+            Dash.templates(ctx)?.let { templates = it }
+        }.start()
+    }
+
+    // Keep the pager inside range when pages shrink (delete / template replace).
+    LaunchedEffect(pages.size) {
+        if (pages.isNotEmpty() && panelPager.currentPage >= pages.size) {
+            panelPager.scrollToPage(pages.size - 1)
+        }
+    }
 
     // Follow the service status + live caps while the screen is open; every
     // ~15s also refresh the Fleet card's /devices snapshot (cheap: one REST
@@ -1021,13 +1289,19 @@ fun ConfigScreen(incomingUri: Uri? = null) {
                         widgetData = widgetData,
                         widgetsMsg = widgetsMsg,
                         refreshing = widgetsRefreshing,
+                        pages = pages,
+                        pagerState = panelPager,
                         onRefresh = { refreshPanel() },
                         onOpenNotifs = {
                             showNotifs = true
                             notifMsg = null
                             refreshNotifs()
                         },
-                        onEditPanel = { showPanelEdit = true; widgetsMsg = null },
+                        onEditPanel = {
+                            showPanelEdit = true
+                            widgetsMsg = null
+                            Thread { Dash.templates(ctx)?.let { templates = it } }.start()
+                        },
                         onRunAction = { a -> runAction(a) },
                         onNewAction = {
                             actionsMsg = null
@@ -1236,7 +1510,10 @@ fun ConfigScreen(incomingUri: Uri? = null) {
                             ScreenSourceService.stop(ctx)
                             screenActive = false
                         },
-                        onRefreshTrust = { refreshTrust() }
+                        onRefreshTrust = { refreshTrust() },
+                        themeId = themeId,
+                        themeMsg = themeMsg,
+                        onThemeId = { id -> pickTheme(id) }
                     )
                 }
 
@@ -1260,12 +1537,20 @@ fun ConfigScreen(incomingUri: Uri? = null) {
                     PanelEditorOverlay(
                         widgets = widgets,
                         types = widgetTypes,
+                        pages = pages,
+                        templates = templates,
+                        startPageId = pages.getOrNull(panelPager.currentPage)?.id ?: 0,
                         msg = widgetsMsg,
                         onBack = { showPanelEdit = false; widgetsMsg = null },
                         onMove = { w, d -> widgetMove(w, d) },
                         onToggle = { w -> widgetToggle(w) },
                         onRemove = { w -> widgetRemove(w) },
-                        onAdd = { t -> widgetAdd(t) }
+                        onAdd = { t, pageId -> widgetAdd(t, pageId) },
+                        onSetColor = { w, color -> widgetSetColor(w, color) },
+                        onAddPage = { name -> pageAdd(name, "") },
+                        onRenamePage = { p, name -> pageRename(p, name, p.icon) },
+                        onDeletePage = { p -> pageDelete(p) },
+                        onApplyTemplate = { id, mode -> applyTemplate(id, mode) }
                     )
                 }
 
@@ -1334,6 +1619,11 @@ fun ConfigScreen(incomingUri: Uri? = null) {
                         }
                     )
                 }
+            }
+
+            // --- Task 3.9: page dots (PhoneBox style) above the nav ---------
+            if (selectedTab == NavTab.PANEL && pages.size > 1) {
+                PageDots(pager = panelPager, count = pages.size)
             }
 
             // --- bottom pill nav (Task 2.3) --------------------------------
@@ -1933,6 +2223,8 @@ private fun PanelPage(
     widgetData: JSONObject?,
     widgetsMsg: String?,
     refreshing: Boolean,
+    pages: List<Dash.Page>,
+    pagerState: PagerState,
     onRefresh: () -> Unit,
     onOpenNotifs: () -> Unit,
     onEditPanel: () -> Unit,
@@ -1943,67 +2235,94 @@ private fun PanelPage(
     onOpenClips: () -> Unit,
     onMediaCmd: (String, String) -> Unit,
 ) {
-    PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = onRefresh,
-        modifier = Modifier.fillMaxSize()
-    ) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+    // v0.22.0: one pager page per hub page. Before GET /pages answers there is
+    // a single fallback page (id 0) so the grid still renders.
+    HorizontalPager(
+        state = pagerState,
+        modifier = Modifier.fillMaxSize(),
+        pageSpacing = 12.dp
+    ) { index ->
+        val page = pages.getOrNull(index)
+        val pageId = page?.id ?: 0
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize()
         ) {
-            item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
-                PanelHero(deviceId, conn, battery, canEnroll, onOpenNotifs, onEditPanel)
-            }
-            update?.let { info ->
-                item(key = "update", span = { GridItemSpan(maxLineSpan) }) {
-                    UpdateBanner(info)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(key = "header-$pageId", span = { GridItemSpan(maxLineSpan) }) {
+                    PanelHero(deviceId, conn, battery, canEnroll, onOpenNotifs, onEditPanel)
                 }
-            }
-            widgetsMsg?.let { msg ->
-                item(key = "wmsg", span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                if (page != null) {
+                    item(key = "page-$pageId", span = { GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Eyebrow((listOf(page.icon, page.name).filter { it.isNotBlank() }).joinToString(" "))
+                            Text(
+                                "${widgets?.count { it.page == pageId && it.enabled } ?: 0} WIDGETS",
+                                fontSize = 10.sp,
+                                letterSpacing = 1.sp,
+                                color = Pb.Muted
+                            )
+                        }
+                    }
                 }
-            }
-            val list = widgets
-            when {
-                list == null -> item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
-                    LoadingRow("loading panel…")
+                update?.let { info ->
+                    item(key = "update", span = { GridItemSpan(maxLineSpan) }) {
+                        UpdateBanner(info)
+                    }
                 }
-                list.none { it.enabled } -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                    EmptyRow("No widgets — ⋮ → Edit panel to add some.")
+                widgetsMsg?.let { msg ->
+                    item(key = "wmsg", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
-                else -> items(
-                    items = list.filter { it.enabled },
-                    key = { it.id },
-                    span = { w -> GridItemSpan(if (w.size == "wide") maxLineSpan else 1) }
-                ) { w ->
-                    WidgetBody(
-                        w = w,
-                        payload = widgetData?.opt(w.id),
-                        deviceId = deviceId,
-                        conn = conn,
-                        status = status,
-                        actions = actions,
-                        upResult = upResult,
-                        actionsMsg = actionsMsg,
-                        canEnroll = canEnroll,
-                        onRunAction = onRunAction,
-                        onNewAction = onNewAction,
-                        onEditAction = onEditAction,
-                        onOpenPeers = onOpenPeers,
-                        onOpenClips = onOpenClips,
-                        onOpenNotifs = onOpenNotifs,
-                        onMediaCmd = onMediaCmd
-                    )
+                val list = widgets
+                val mine = list?.filter { it.page == pageId && it.enabled }
+                when {
+                    list == null -> item(key = "loading-$pageId", span = { GridItemSpan(maxLineSpan) }) {
+                        LoadingRow("loading panel…")
+                    }
+                    mine.isNullOrEmpty() -> item(key = "empty-$pageId", span = { GridItemSpan(maxLineSpan) }) {
+                        EmptyRow("No widgets on this page — ⋮ → Edit panel to add some.")
+                    }
+                    else -> items(
+                        items = mine,
+                        key = { it.id },
+                        span = { w -> GridItemSpan(if (w.size == "wide") maxLineSpan else 1) }
+                    ) { w ->
+                        WidgetBody(
+                            w = w,
+                            payload = widgetData?.opt(w.id),
+                            deviceId = deviceId,
+                            conn = conn,
+                            status = status,
+                            actions = actions,
+                            upResult = upResult,
+                            actionsMsg = actionsMsg,
+                            canEnroll = canEnroll,
+                            onRunAction = onRunAction,
+                            onNewAction = onNewAction,
+                            onEditAction = onEditAction,
+                            onOpenPeers = onOpenPeers,
+                            onOpenClips = onOpenClips,
+                            onOpenNotifs = onOpenNotifs,
+                            onMediaCmd = onMediaCmd
+                        )
+                    }
                 }
             }
         }
@@ -2139,17 +2458,30 @@ private fun UpdateBanner(info: UpdateChecker.UpdateInfo) {
 }
 
 // One widget card: rounded, compact, uppercase muted title + big value + sub.
+// v0.22.0: the eyebrow uses the widget's accent (config.color or the type
+// default); neumorphism lifts the card with a soft shadow + highlight border,
+// depth draws it as translucent glass over the gradient.
 @Composable
 private fun WidgetCard(
     w: Widgets.Widget,
+    accent: Color = Pb.Pink,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val shape = RoundedCornerShape(20.dp)
     val base = Modifier.fillMaxWidth().heightIn(min = 104.dp)
+    val mod = base
+        .then(
+            if (Pb.Neo) Modifier.shadow(
+                10.dp, shape, clip = false,
+                ambientColor = Color(0x40202A3A), spotColor = Color(0x55202A3A)
+            ) else Modifier
+        )
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
     Card(
-        modifier = if (onClick != null) base.clickable(onClick = onClick) else base,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Pb.Border),
+        modifier = mod,
+        shape = shape,
+        border = BorderStroke(1.dp, if (Pb.Neo) Color(0xCCFFFFFF) else Pb.Border),
         colors = CardDefaults.cardColors(
             containerColor = Pb.Card,
             contentColor = Pb.Text
@@ -2159,10 +2491,81 @@ private fun WidgetCard(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Eyebrow(w.title)
+            val icon = w.config.optString("icon").takeIf { it.isNotBlank() }
+            Eyebrow(if (icon != null) "$icon ${w.title}" else w.title, color = accent)
             content()
         }
     }
+}
+
+// Per-widget accent presets shown in the editor (config.color, #RRGGBB).
+private val WIDGET_SWATCHES = listOf(
+    "#FF4D8F", "#22D3EE", "#6EE7A0", "#FFB454",
+    "#B79CFF", "#A9C7FF", "#FF6B7A", "#F8FAFC"
+)
+
+// "#RRGGBB" → Color, or null when absent/invalid (hub validates on write;
+// the client still falls back to the type metric colour on bad data).
+private fun parseHexColor(s: String?): Color? {
+    if (s == null || s.length != 7 || s[0] != '#') return null
+    val v = s.substring(1).toLongOrNull(16) ?: return null
+    return Color(0xFF000000L or v)
+}
+
+// Task 3.9: sparkline — smooth cubic line + gradient fill, no axes. Used for
+// system memory and processes total-CPU history (last 30 samples ~2.5 min).
+@Composable
+private fun Sparkline(values: List<Float>, color: Color, modifier: Modifier = Modifier) {
+    if (values.size < 2) return
+    Canvas(modifier = modifier.fillMaxWidth().height(36.dp)) {
+        val maxV = values.maxOrNull() ?: 1f
+        val minV = values.minOrNull() ?: 0f
+        val span = (maxV - minV).coerceAtLeast(0.0001f)
+        val w = size.width
+        val h = size.height
+        val pts = values.mapIndexed { i, v ->
+            val x = w * i / (values.size - 1).toFloat()
+            val y = h - (h * 0.86f) * ((v - minV) / span) - h * 0.07f
+            Offset(x, y)
+        }
+        val line = Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            for (i in 1 until pts.size) {
+                val prev = pts[i - 1]
+                val cur = pts[i]
+                val midX = (prev.x + cur.x) / 2f
+                cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+            }
+        }
+        val fill = Path().apply {
+            addPath(line)
+            lineTo(pts.last().x, h)
+            lineTo(pts.first().x, h)
+            close()
+        }
+        drawPath(
+            fill,
+            Brush.verticalGradient(
+                listOf(color.copy(alpha = 0.34f), color.copy(alpha = 0.0f)),
+                startY = 0f, endY = h
+            )
+        )
+        drawPath(
+            line, color,
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+// JSON numeric array → List<Float> for the sparklines.
+private fun jsonFloats(arr: JSONArray?): List<Float> {
+    if (arr == null) return emptyList()
+    val out = ArrayList<Float>(arr.length())
+    for (i in 0 until arr.length()) {
+        val d = arr.optDouble(i, Double.NaN)
+        if (!d.isNaN()) out.add(d.toFloat())
+    }
+    return out
 }
 
 private fun widgetObj(p: Any?): JSONObject? = p as? JSONObject
@@ -2203,11 +2606,14 @@ private fun WidgetBody(
     onOpenNotifs: () -> Unit,
     onMediaCmd: (String, String) -> Unit,
 ) {
+    // Task 3.9: per-widget accent from config.color, else the palette accent.
+    val tint = parseHexColor(w.config.optString("color"))
+    val accent = tint ?: Pb.Pink
     when (w.type) {
         "connection" -> {
             val o = widgetObj(payload)
             val online = o?.optBoolean("online", false) ?: (conn == ConnState.ONLINE)
-            WidgetCard(w) {
+            WidgetCard(w, accent = accent) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2237,7 +2643,7 @@ private fun WidgetBody(
             }
         }
 
-        "actions" -> WidgetCard(w) {
+        "actions" -> WidgetCard(w, accent = accent) {
             if (actions.isEmpty()) {
                 Text(
                     "No actions yet",
@@ -2309,7 +2715,7 @@ private fun WidgetBody(
 
         "fleet" -> {
             val arr = widgetArr(payload)
-            WidgetCard(w, onClick = onOpenPeers) {
+            WidgetCard(w, accent = accent, onClick = onOpenPeers) {
                 if (arr == null) {
                     Text("—", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -2382,7 +2788,7 @@ private fun WidgetBody(
             val disk = o?.optDouble("disk_used_pct", -1.0)?.takeIf { it >= 0 }
             val swap = o?.optDouble("swap_used_pct", -1.0)?.takeIf { it >= 0 }
             val up = o?.optInt("uptime_s", -1)?.takeIf { it >= 0 }
-            WidgetCard(w) {
+            WidgetCard(w, accent = accent) {
                 if (o == null) {
                     Text("—", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -2404,13 +2810,26 @@ private fun WidgetBody(
                         Box(Modifier.size(width = 44.dp, height = 1.dp))
                     }
                     if (mem != null) {
-                        MetricRow("RAM", fmtPct(mem), (mem / 100.0).toFloat(), Pb.Lavender)
+                        MetricRow("RAM", fmtPct(mem), (mem / 100.0).toFloat(), tint ?: Pb.Lavender)
                     }
                     if (swap != null) {
-                        MetricRow("SWAP", fmtPct(swap), (swap / 100.0).toFloat(), Pb.Pink)
+                        MetricRow("SWAP", fmtPct(swap), (swap / 100.0).toFloat(), tint ?: Pb.Pink)
                     }
                     if (disk != null) {
-                        MetricRow("DISK", fmtPct(disk), (disk / 100.0).toFloat(), Pb.Blue)
+                        MetricRow("DISK", fmtPct(disk), (disk / 100.0).toFloat(), tint ?: Pb.Blue)
+                    }
+                    // v0.22.0: memory sparkline from the hub's 30-sample ring.
+                    val memHist = jsonFloats(o.optJSONObject("history")?.optJSONArray("mem"))
+                    if (memHist.size >= 2) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "MEMORY · LAST 2.5 MIN",
+                                fontSize = 10.sp,
+                                letterSpacing = 1.sp,
+                                color = Pb.Muted
+                            )
+                            Sparkline(memHist, tint ?: Pb.Lavender)
+                        }
                     }
                 }
             }
@@ -2418,7 +2837,7 @@ private fun WidgetBody(
 
         "pm2" -> {
             val o = widgetObj(payload)
-            WidgetCard(w) {
+            WidgetCard(w, accent = accent) {
                 if (o == null) {
                     Text("—", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -2448,7 +2867,7 @@ private fun WidgetBody(
                     )
                     PillBar(
                         if (o.optInt("total") > 0) o.optInt("online") / o.optInt("total").toFloat() else 0f,
-                        Pb.Green
+                        tint ?: Pb.Green
                     )
                 }
             }
@@ -2456,7 +2875,7 @@ private fun WidgetBody(
 
         "docker" -> {
             val o = widgetObj(payload)
-            WidgetCard(w) {
+            WidgetCard(w, accent = accent) {
                 if (o == null) {
                     Text("—", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -2478,7 +2897,7 @@ private fun WidgetBody(
                     )
                     PillBar(
                         if (o.optInt("total") > 0) o.optInt("running") / o.optInt("total").toFloat() else 0f,
-                        Pb.Teal
+                        tint ?: Pb.Teal
                     )
                 }
             }
@@ -2486,7 +2905,7 @@ private fun WidgetBody(
 
         "media" -> {
             val arr = widgetArr(payload)
-            WidgetCard(w) {
+            WidgetCard(w, accent = accent) {
                 if (arr == null || arr.length() == 0) {
                     Text(
                         "Nothing playing",
@@ -2544,19 +2963,19 @@ private fun WidgetBody(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .background(Color.White)
+                                .background(Pb.Pink)
                                 .clickable { onMediaCmd(dev, if (playing) "pause" else "play") },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 if (playing) "⏸" else "▶",
                                 fontSize = 20.sp,
-                                color = Pb.Bg
+                                color = Pb.OnAccent
                             )
                         }
                     }
                     // seek bar (no position from the hub — a static thin track)
-                    PillBar(0.0f, Pb.Pink)
+                    PillBar(0.0f, accent)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -2588,7 +3007,7 @@ private fun WidgetBody(
 
         "clip" -> {
             val o = widgetObj(payload)
-            WidgetCard(w, onClick = onOpenClips) {
+            WidgetCard(w, accent = accent, onClick = onOpenClips) {
                 if (o == null) {
                     Text(
                         "No clips yet",
@@ -2625,7 +3044,7 @@ private fun WidgetBody(
 
         "notifications" -> {
             val arr = widgetArr(payload)
-            WidgetCard(w, onClick = onOpenNotifs) {
+            WidgetCard(w, accent = accent, onClick = onOpenNotifs) {
                 if (arr == null || arr.length() == 0) {
                     Text(
                         "No notifications",
@@ -2680,7 +3099,7 @@ private fun WidgetBody(
             val o = widgetObj(payload)
             val arr = o?.optJSONArray("items")
             var sortMem by rememberSaveable(w.id) { mutableStateOf(false) }
-            WidgetCard(w) {
+            WidgetCard(w, accent = accent) {
                 if (arr == null || arr.length() == 0) {
                     Text("—", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -2701,6 +3120,19 @@ private fun WidgetBody(
                             modifier = Modifier.weight(1f)
                         )
                         SegmentedToggle("CPU", "RAM", !sortMem) { left -> sortMem = !left }
+                    }
+                    // v0.22.0: total-CPU sparkline from the hub's 30-sample ring.
+                    val cpuHist = jsonFloats(o.optJSONObject("history")?.optJSONArray("cpu"))
+                    if (cpuHist.size >= 2) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "TOTAL CPU · LAST 2.5 MIN",
+                                fontSize = 10.sp,
+                                letterSpacing = 1.sp,
+                                color = Pb.Muted
+                            )
+                            Sparkline(cpuHist, tint ?: Pb.Pink)
+                        }
                     }
                     val list = ArrayList<JSONObject>()
                     for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(it) }
@@ -2763,7 +3195,7 @@ private fun WidgetBody(
                                             )
                                         }
                                     }
-                                    PillBar(frac, Pb.Pink)
+                                    PillBar(frac, tint ?: Pb.Pink)
                                 }
                             }
                             if (pair.size == 1) Box(Modifier.weight(1f))
@@ -2773,7 +3205,7 @@ private fun WidgetBody(
             }
         }
 
-        "clock" -> WidgetCard(w) {
+        "clock" -> WidgetCard(w, accent = accent) {
             // v0.20.0: client-rendered local clock (no hub data), ticked 30s.
             var now by remember { mutableStateOf(java.time.LocalDateTime.now()) }
             LaunchedEffect(Unit) {
@@ -2806,7 +3238,7 @@ private fun WidgetBody(
             )
         }
 
-        else -> WidgetCard(w) {
+        else -> WidgetCard(w, accent = accent) {
             Text("Unknown widget", style = MaterialTheme.typography.bodySmall, color = Pb.Muted)
         }
     }
@@ -2917,15 +3349,37 @@ private fun ApprovalOverlay(
 private fun PanelEditorOverlay(
     widgets: List<Widgets.Widget>?,
     types: List<Widgets.Type>,
+    pages: List<Dash.Page>,
+    templates: List<Dash.Template>,
+    startPageId: Int,
     msg: String?,
     onBack: () -> Unit,
     onMove: (Widgets.Widget, Int) -> Unit,
     onToggle: (Widgets.Widget) -> Unit,
     onRemove: (Widgets.Widget) -> Unit,
-    onAdd: (String) -> Unit,
+    onAdd: (String, Int) -> Unit,
+    onSetColor: (Widgets.Widget, String?) -> Unit,
+    onAddPage: (String) -> Unit,
+    onRenamePage: (Dash.Page, String) -> Unit,
+    onDeletePage: (Dash.Page) -> Unit,
+    onApplyTemplate: (String, String) -> Unit,
 ) {
     // Task 3.8: filter the add-widget catalog by name/description/requires.
+    // Task 3.9 (v0.22.0): the editor edits ONE page at a time (chips switch),
+    // has page add/rename/delete, per-widget colour swatches and templates.
     var filter by remember { mutableStateOf("") }
+    var curPage by remember { mutableStateOf(startPageId) }
+    var showTemplates by remember { mutableStateOf(false) }
+    var confirmTpl by remember { mutableStateOf<Pair<Dash.Template, String>?>(null) }
+    var pageDialog by remember { mutableStateOf<String?>(null) } // "new" | "rename"
+    var pageName by remember { mutableStateOf("") }
+    val cur = pages.firstOrNull { it.id == curPage } ?: pages.firstOrNull()
+
+    // Follow page deletions / template replaces.
+    LaunchedEffect(pages) {
+        if (pages.isNotEmpty() && pages.none { it.id == curPage }) curPage = pages.first().id
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
@@ -2942,8 +3396,13 @@ private fun PanelEditorOverlay(
                 Text(
                     "Edit panel",
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                TextButton(onClick = { showTemplates = !showTemplates }) {
+                    Text(if (showTemplates) "Close templates" else "Templates")
+                }
             }
             msg?.let {
                 Text(
@@ -2957,11 +3416,121 @@ private fun PanelEditorOverlay(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                item(key = "hdr-widgets") { SectionHeader("Widgets") }
-                val list = widgets
+                // --- Templates -------------------------------------------
+                if (showTemplates) {
+                    item(key = "hdr-tpl") { SectionHeader("Templates") }
+                    if (templates.isEmpty()) {
+                        item(key = "tpl-empty") { EmptyRow("Templates unavailable — is the hub reachable?") }
+                    }
+                    for (t in templates) {
+                        item(key = "tpl-${t.id}") {
+                            SectionCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(t.name, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        t.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "pages: ${t.pages.joinToString(", ")} · widgets: ${t.widgets.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = { confirmTpl = t to "append" },
+                                        modifier = Modifier.heightIn(min = 40.dp)
+                                    ) { Text("Append") }
+                                    TextButton(
+                                        onClick = { confirmTpl = t to "replace" },
+                                        modifier = Modifier.heightIn(min = 40.dp),
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        )
+                                    ) { Text("Replace") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- Pages -------------------------------------------------
+                item(key = "hdr-pages") { SectionHeader("Pages") }
+                item(key = "pages-row") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (p in pages) {
+                            val sel = p.id == cur?.id
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (sel) Pb.Pink.copy(alpha = 0.16f) else Pb.Track)
+                                    .border(
+                                        1.dp,
+                                        if (sel) Pb.Pink else Pb.Border,
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { curPage = p.id }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (p.icon.isNotBlank()) {
+                                    Text(p.icon, fontSize = 13.sp, color = if (sel) Pb.Pink else Pb.Muted)
+                                }
+                                Text(
+                                    p.name,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (sel) Pb.Pink else Pb.Text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "pages-actions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { pageDialog = "new"; pageName = "" },
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) { Text("＋ Page") }
+                        TextButton(
+                            enabled = cur != null,
+                            onClick = { pageDialog = "rename"; pageName = cur?.name ?: "" },
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) { Text("Rename") }
+                        TextButton(
+                            enabled = cur != null && pages.size > 1,
+                            onClick = { cur?.let { onDeletePage(it) } },
+                            modifier = Modifier.heightIn(min = 40.dp),
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            )
+                        ) { Text("Delete") }
+                    }
+                }
+
+                // --- Widgets on the current page ---------------------------
+                item(key = "hdr-widgets") {
+                    SectionHeader("Widgets · ${cur?.name ?: "Page"}")
+                }
+                val list = widgets?.filter { it.page == (cur?.id ?: 0) }
                 when {
-                    list == null -> item(key = "w-loading") { LoadingRow("loading…") }
-                    list.isEmpty() -> item(key = "w-empty") { EmptyRow("No widgets yet.") }
+                    widgets == null -> item(key = "w-loading") { LoadingRow("loading…") }
+                    list.isNullOrEmpty() -> item(key = "w-empty") { EmptyRow("No widgets on this page yet.") }
                     else -> for (w in list) {
                         item(key = "w-${w.id}") {
                             SectionCard {
@@ -2970,8 +3539,9 @@ private fun PanelEditorOverlay(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Column(Modifier.weight(1f)) {
+                                        val icon = w.config.optString("icon").takeIf { it.isNotBlank() }
                                         Text(
-                                            w.title,
+                                            (if (icon != null) "$icon " else "") + w.title,
                                             style = MaterialTheme.typography.titleSmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -3006,11 +3576,60 @@ private fun PanelEditorOverlay(
                                         )
                                     ) { Text("✕") }
                                 }
+                                // Colour swatches: none + 8 presets; the hub
+                                // validates ^#[0-9a-fA-F]{6}$ on write.
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "COLOUR",
+                                        fontSize = 10.sp,
+                                        letterSpacing = 1.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    val curColor = w.config.optString("color").takeIf { it.isNotBlank() }
+                                    // none
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(Pb.Track)
+                                            .border(
+                                                2.dp,
+                                                if (curColor == null) Pb.Pink else Pb.Border,
+                                                CircleShape
+                                            )
+                                            .clickable { onSetColor(w, null) },
+                                        contentAlignment = Alignment.Center
+                                    ) { Text("∅", fontSize = 11.sp, color = Pb.Muted) }
+                                    for (hex in WIDGET_SWATCHES) {
+                                        val col = parseHexColor(hex) ?: continue
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(col)
+                                                .border(
+                                                    2.dp,
+                                                    if (curColor.equals(hex, ignoreCase = true)) Pb.Text
+                                                    else Color.Transparent,
+                                                    CircleShape
+                                                )
+                                                .clickable { onSetColor(w, hex) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                item(key = "hdr-add") { SectionHeader("Add widget") }
+
+                // --- Add widget (catalog, filtered) ------------------------
+                item(key = "hdr-add") { SectionHeader("Add widget · ${cur?.name ?: "Page"}") }
                 item(key = "add-filter") {
                     OutlinedTextField(
                         value = filter,
@@ -3052,7 +3671,7 @@ private fun PanelEditorOverlay(
                                     }
                                 }
                                 TextButton(
-                                    onClick = { onAdd(t.type) },
+                                    onClick = { onAdd(t.type, cur?.id ?: 0) },
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) { Text("＋ Add") }
                             }
@@ -3061,6 +3680,63 @@ private fun PanelEditorOverlay(
                 }
             }
         }
+    }
+
+    // --- page add / rename dialog ------------------------------------------
+    if (pageDialog != null) {
+        AlertDialog(
+            onDismissRequest = { pageDialog = null },
+            title = { Text(if (pageDialog == "new") "New page" else "Rename page") },
+            text = {
+                OutlinedTextField(
+                    value = pageName,
+                    onValueChange = { pageName = it },
+                    label = { Text("Page name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = pageName.trim().isNotEmpty(),
+                    onClick = {
+                        val n = pageName.trim()
+                        if (pageDialog == "new") onAddPage(n)
+                        else cur?.let { onRenamePage(it, n) }
+                        pageDialog = null
+                    }
+                ) { Text(if (pageDialog == "new") "Create" else "Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pageDialog = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // --- template apply confirm ---------------------------------------------
+    confirmTpl?.let { (tpl, mode) ->
+        AlertDialog(
+            onDismissRequest = { confirmTpl = null },
+            title = { Text("Apply ${tpl.name}?") },
+            text = {
+                Text(
+                    if (mode == "replace")
+                        "Replace removes every current page and widget, then inserts ${tpl.pages.joinToString(", ")} with ${tpl.widgets.size} widgets."
+                    else
+                        "Append adds a new ${tpl.pages.joinToString(", ")} page with ${tpl.widgets.size} widgets after your existing pages."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onApplyTemplate(tpl.id, mode)
+                    confirmTpl = null
+                    showTemplates = false
+                }) { Text(if (mode == "replace") "Replace" else "Append") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmTpl = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -3107,7 +3783,7 @@ private fun PeersPage(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             StatusDot(
-                                color = if (online) StateOnline else StateStopped,
+                                color = if (online) Pb.Green else Pb.Muted,
                                 pulsing = false
                             )
                             Column(
@@ -4236,6 +4912,9 @@ private fun SettingsPage(
     onShareScreen: () -> Unit,
     onStopScreen: () -> Unit,
     onRefreshTrust: () -> Unit,
+    themeId: String = "phonebox",
+    themeMsg: String? = null,
+    onThemeId: (String) -> Unit = {},
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -4256,6 +4935,94 @@ private fun SettingsPage(
                     letterSpacing = 2.sp
                 )
                 HorizontalDivider(Modifier.weight(1f), thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+
+        // Task 3.9 (v0.22.0): Appearance — the four app-wide palettes. Picking
+        // one switches immediately and persists via PUT /settings/theme.
+        item(key = "appearance") {
+            SectionCard {
+                Text(
+                    "Appearance",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    "App-wide palette. Saved on the hub so every device agrees.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (p in ThemePalettes.all) {
+                        val sel = p.id == themeId
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(
+                                    2.dp,
+                                    if (sel) p.accent else Color.Transparent,
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onThemeId(p.id) }
+                                .padding(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            // Mini preview: bg + card chip + accent dot.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (p.gradientTop != null) Brush.verticalGradient(
+                                            listOf(p.gradientTop, p.gradientBottom ?: p.bg)
+                                        ) else Brush.linearGradient(listOf(p.bg, p.bg))
+                                    )
+                                    .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                                    .padding(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(18.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(p.card)
+                                        .border(1.dp, p.border, RoundedCornerShape(6.dp))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(p.accent)
+                                )
+                            }
+                            Text(
+                                p.name,
+                                fontSize = 10.sp,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                color = if (sel) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                themeMsg?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 

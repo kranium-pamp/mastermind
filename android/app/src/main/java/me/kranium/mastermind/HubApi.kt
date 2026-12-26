@@ -392,10 +392,11 @@ object Widgets {
     }
 
     /** POST /widgets. Returns null on success, error text otherwise. */
-    fun create(ctx: Context, type: String, title: String?): String? = try {
+    fun create(ctx: Context, type: String, title: String?, page: Int = 0): String? = try {
         val cfg = ConfigStore.load(ctx)
         val body = JSONObject().put("type", type)
         if (!title.isNullOrBlank()) body.put("title", title)
+        if (page != 0) body.put("page", page)
         call(
             ctx,
             Request.Builder().url(cfg.httpBase() + "/widgets")
@@ -442,6 +443,149 @@ object Widgets {
                     .toRequestBody("application/json".toMediaType()))
                 .build()
         )
+        null
+    } catch (e: Exception) {
+        e.message
+    }
+}
+
+// --- Task 3.9 (v0.22.0): dashboard pages, theme + templates --------------------
+// GET is any-device; every write is can_enroll gated hub-side (403 surfaces as
+// the error string the editor/settings shows).
+object Dash {
+
+    data class Page(val id: Int, val name: String, val icon: String)
+
+    data class Template(
+        val id: String,
+        val name: String,
+        val description: String,
+        val pages: List<String>,
+        val widgets: List<String>,
+    )
+
+    private fun call(ctx: Context, req: Request): String {
+        val cfg = ConfigStore.load(ctx)
+        val mtls = CertAuth.build(ctx)
+        val http = mtls ?: OkHttpClient()
+        val b = if (mtls == null) req.newBuilder().header("x-client-cn", cfg.deviceId) else req.newBuilder()
+        http.newCall(b.build()).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw Exception("hub said HTTP ${resp.code}: ${body.take(200)}")
+            return body
+        }
+    }
+
+    private fun postJson(ctx: Context, path: String, body: JSONObject): String {
+        val cfg = ConfigStore.load(ctx)
+        return call(
+            ctx,
+            Request.Builder().url(cfg.httpBase() + path)
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+        )
+    }
+
+    /** GET /pages → the ordered pager tabs; null on any failure. */
+    fun pages(ctx: Context): List<Page>? = try {
+        val cfg = ConfigStore.load(ctx)
+        val body = call(ctx, Request.Builder().url(cfg.httpBase() + "/pages").get().build())
+        val arr = JSONObject(body).optJSONArray("pages") ?: JSONArray()
+        val rows = ArrayList<Page>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            rows.add(Page(o.optInt("id", 0), o.optString("name", "Page"), o.optString("icon", "")))
+        }
+        rows
+    } catch (_: Exception) {
+        null
+    }
+
+    fun createPage(ctx: Context, name: String, icon: String = ""): String? = try {
+        postJson(ctx, "/pages", JSONObject().put("name", name).put("icon", icon))
+        null
+    } catch (e: Exception) {
+        e.message
+    }
+
+    fun updatePage(ctx: Context, id: Int, name: String, icon: String): String? = try {
+        val cfg = ConfigStore.load(ctx)
+        call(
+            ctx,
+            Request.Builder().url(cfg.httpBase() + "/pages/$id")
+                .patch(JSONObject().put("name", name).put("icon", icon).toString()
+                    .toRequestBody("application/json".toMediaType()))
+                .build()
+        )
+        null
+    } catch (e: Exception) {
+        e.message
+    }
+
+    fun deletePage(ctx: Context, id: Int): String? = try {
+        val cfg = ConfigStore.load(ctx)
+        call(ctx, Request.Builder().url(cfg.httpBase() + "/pages/$id").delete().build())
+        null
+    } catch (e: Exception) {
+        e.message
+    }
+
+    /** GET /settings/theme → palette id; null on failure. */
+    fun theme(ctx: Context): String? = try {
+        val cfg = ConfigStore.load(ctx)
+        val body = call(ctx, Request.Builder().url(cfg.httpBase() + "/settings/theme").get().build())
+        JSONObject(body).optString("theme", "phonebox").ifBlank { "phonebox" }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** PUT /settings/theme. Returns null on success, error text otherwise. */
+    fun setTheme(ctx: Context, id: String): String? = try {
+        val cfg = ConfigStore.load(ctx)
+        call(
+            ctx,
+            Request.Builder().url(cfg.httpBase() + "/settings/theme")
+                .put(JSONObject().put("theme", id).toString()
+                    .toRequestBody("application/json".toMediaType()))
+                .build()
+        )
+        null
+    } catch (e: Exception) {
+        e.message
+    }
+
+    /** GET /templates → the three ready-made dashboard sets. */
+    fun templates(ctx: Context): List<Template>? = try {
+        val cfg = ConfigStore.load(ctx)
+        val body = call(ctx, Request.Builder().url(cfg.httpBase() + "/templates").get().build())
+        val arr = JSONObject(body).optJSONArray("templates") ?: JSONArray()
+        val rows = ArrayList<Template>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val pages = ArrayList<String>()
+            o.optJSONArray("pages")?.let { a -> for (j in 0 until a.length()) pages.add(a.optString(j)) }
+            val widgets = ArrayList<String>()
+            o.optJSONArray("widgets")?.let { a ->
+                for (j in 0 until a.length()) widgets.add(a.optJSONObject(j)?.optString("type", "") ?: "")
+            }
+            rows.add(
+                Template(
+                    id = o.optString("id"),
+                    name = o.optString("name"),
+                    description = o.optString("description"),
+                    pages = pages,
+                    widgets = widgets,
+                )
+            )
+        }
+        rows
+    } catch (_: Exception) {
+        null
+    }
+
+    /** POST /templates/:id/apply {mode}. Returns null on success, error text otherwise. */
+    fun applyTemplate(ctx: Context, id: String, mode: String): String? = try {
+        postJson(ctx, "/templates/$id/apply", JSONObject().put("mode", mode))
         null
     } catch (e: Exception) {
         e.message

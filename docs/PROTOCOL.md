@@ -714,3 +714,87 @@ description / requires.
   (Confirm). Multiple requests queue.
 - PanelEditor add-list shows each type's `requires` hint and has a filter
   field.
+
+## v1.15 (additive — Task 3.9: dashboards — pages, themes, templates, sparklines)
+
+Multi-page dashboards, four app-wide theme palettes, per-widget colour, three
+ready-made templates and sparkline history. REST only — no WS frames change,
+and the hello order (hello_ok → presets → actions → clip → pending approvals)
+is untouched.
+
+### Tables (migration 015, idempotent; `migrations/015-dashboards.sql`)
+
+- `pages(id INTEGER PRIMARY KEY, name TEXT, icon TEXT, position INTEGER)` —
+  the pager tabs. Page 0 `Home` (icon `⌂`) is seeded at boot and never
+  missing; `widgets.page` references `pages.id`.
+- `settings(key TEXT PRIMARY KEY, value TEXT)` — `theme` =
+  `phonebox` | `amoled` | `neumorphism` | `depth` (default `phonebox`).
+
+### REST — pages (device auth; writes require `can_enroll`)
+
+- `GET /pages` (any device) → `{pages:[{id, name, icon, position}]}` ordered
+  by position, id.
+- `POST /pages` `{name, icon?}` → `201 {ok, page}`. `name` 1..40 chars
+  (trimmed), `icon` optional short glyph (0..8 chars). New id = max(id)+1,
+  position = max(position)+1.
+- `PATCH /pages/:id` `{name?, icon?}` → `{ok, page}`. Unknown id → `404`.
+- `DELETE /pages/:id` → `{ok, id, moved_to, pages}`. Refuses the LAST page
+  (`409 cannot delete the last page`). Widgets on the deleted page move to
+  page 0 (or the lowest remaining page when Home itself is deleted).
+
+### REST — theme
+
+- `GET /settings/theme` (any device) → `{theme}`.
+- `PUT /settings/theme` `{theme}` (can_enroll) → `{ok, theme}`. Anything
+  outside the four ids → `400`.
+
+### REST — templates
+
+- `GET /templates` (any device) → `{templates:[{id, name, description,
+  pages:[names], widgets:[{type, title, page, size, config}]}]}` — three
+  built-ins: `system` (System monitor: processes wide, system, pm2, docker,
+  clock), `media` (Media: media, clip, notifications, clock), `control`
+  (Control: actions, fleet, processes).
+- `POST /templates/:id/apply` `{mode: 'replace'|'append'}` (can_enroll) →
+  `{ok, mode, template, pages:[...], widgets:[...]}`. `replace` clears every
+  page and widget first, then inserts the template; `append` adds the
+  template's page(s) after the existing ones (new ids/positions) and keeps
+  everything already there. Unknown template → `404`, bad mode → `400`.
+  Widget ids are slugified titles with `-2`, `-3`… suffixes on collision.
+
+### Widget config — `color` + `icon`
+
+`config.color` must match `^#[0-9a-fA-F]{6}$`; `config.icon` must be a short
+glyph (1..8 chars). Validated on `POST /widgets` and `PATCH /widgets/:id`
+(`400` otherwise). `PATCH /widgets/:id` also accepts `page` (an existing page
+id) to move a widget between pages; `POST /widgets` rejects unknown pages.
+
+### `GET /widgets/data` — sparkline history
+
+The hub keeps a ring buffer of the last **30** samples (~5 s apart, sampled
+on a 5 s interval independent of polling) of `{mem_used_pct, load1,
+total_cpu}`:
+
+- `system` payload gains `history: {mem:[…], load:[…]}` (numbers, ≤30).
+- `processes` payload gains `history: {cpu:[…]}` (numbers, ≤30).
+
+The rest of the payload shapes are unchanged.
+
+### Android (v0.22.0, versionCode 25)
+
+- Theme: four palettes applied app-wide — `phonebox` (near-black `#0B100E` /
+  `#161C19`, accent `#FF4D8F`), `amoled` (`#000000` / `#0A0A0A`, accent
+  `#FF4D8F`), `neumorphism` (light `#E6E9EF`, text `#2A2F36`, blue `#3B82F6`,
+  soft dual shadows + white highlight border), `depth` (navy gradient
+  `#0A1224→#0F1B33`, translucent glass cards, cyan `#22D3EE`). Selected in
+  Settings → Appearance; cached locally, hub is the source of truth.
+- Paged panel: `HorizontalPager` over `GET /pages`; PhoneBox-style page dots
+  above the pill nav (active = glowing accent pill, tap to jump); page name as
+  an eyebrow; the editor edits one page at a time (chips switch) and has page
+  add / rename / delete.
+- Per-widget colour: editor swatch row (none + 8 presets) → `config.color`;
+  the widget's eyebrow and bars use it, falling back to the type metric colour.
+- Sparklines: Compose Canvas line + gradient fill (no axes) for system memory
+  and processes total CPU.
+- Templates: editor → Templates → Replace / Append (confirm dialog).
+- Settings → Appearance: four palette cards with a live mini preview.

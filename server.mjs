@@ -360,6 +360,27 @@ function migrate014() {
 }
 migrate014();
 
+// Task 3.9 (v0.22.0): dashboards — named pages (widgets.page references
+// pages.id; page 0 'Home' is seeded and never missing) + a key/value settings
+// table holding the app-wide theme palette id.
+function migrate015() {
+  db.exec(`CREATE TABLE IF NOT EXISTS pages (
+    id       INTEGER PRIMARY KEY,
+    name     TEXT NOT NULL,
+    icon     TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL)`);
+  if (!db.prepare('SELECT 1 FROM pages WHERE id = 0').get()) {
+    db.prepare('INSERT INTO pages (id, name, icon, position) VALUES (0, ?, ?, 0)')
+      .run('Home', '⌂');
+  }
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
+    .run('theme', 'phonebox');
+}
+migrate015();
+
 // Folder root for every share (created at boot above; gitignored).
 const SHARES_ROOT = join(ROOT, 'data', 'shares');
 
@@ -2018,6 +2039,26 @@ const listWidgets = db.prepare('SELECT * FROM widgets ORDER BY page, position, i
 const getWidgetStmt = db.prepare('SELECT * FROM widgets WHERE id = ?');
 const isPlainObject = v => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+// Task 3.9 (v0.22.0): per-widget colour + icon live in config and are
+// validated on every write: color is a #RRGGBB hex accent, icon a short glyph.
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+function widgetConfigError(config) {
+  if (!isPlainObject(config)) return 'config must be a JSON object';
+  if (config.color !== undefined) {
+    if (typeof config.color !== 'string' || !HEX_COLOR.test(config.color)) {
+      return 'config.color must be a hex colour like #FF4D8F';
+    }
+  }
+  if (config.icon !== undefined) {
+    if (typeof config.icon !== 'string' || [...config.icon.trim()].length < 1 ||
+        [...config.icon.trim()].length > 8) {
+      return 'config.icon must be a short glyph (1..8 chars)';
+    }
+  }
+  return null;
+}
+const pageExists = id => !!db.prepare('SELECT 1 FROM pages WHERE id = ?').get(id);
+
 function providerActions() {
   return listActions.all().filter(a => a.enabled === 1)
     .map(a => ({ id: a.id, label: a.label, kind: a.kind, target: a.target,
@@ -2153,6 +2194,39 @@ function providerNotifications() {
 const widgetsDataCache = { at: 0, data: null };
 function invalidateWidgetData() { widgetsDataCache.at = 0; }
 
+// Task 3.9 (v0.22.0): sparkline history. A ring buffer of the last 30
+// samples (~5s apart) feeds the system card (mem/load) and the processes card
+// (total_cpu). Sampling runs on its own 5s interval so history fills even when
+// no phone is polling; computeWidgetData also nudges it on demand.
+const HISTORY_MAX = 30;
+const historyRing = { mem: [], load: [], cpu: [] };
+function pushHistorySample(sys, proc) {
+  const trim = arr => { while (arr.length > HISTORY_MAX) arr.shift(); };
+  if (sys) {
+    historyRing.mem.push(sys.mem_used_pct);
+    historyRing.load.push(sys.load1);
+  }
+  if (proc) historyRing.cpu.push(proc.total_cpu);
+  trim(historyRing.mem); trim(historyRing.load); trim(historyRing.cpu);
+}
+let historyBusy = false;
+let historyLast = 0;
+async function recordHistory(force = false) {
+  const now = Date.now();
+  if (historyBusy || (!force && now - historyLast < 4_000)) return;
+  historyBusy = true;
+  try {
+    const sys = providerSystem();
+    const proc = await providerProcesses();
+    pushHistorySample(sys, proc);
+    historyLast = now;
+  } catch { /* sampling is best-effort */ } finally {
+    historyBusy = false;
+  }
+}
+setInterval(() => { recordHistory().catch(() => {}); }, 5_000).unref();
+recordHistory(true).catch(() => {});
+
 async function computeWidgetData(device) {
   const now = Date.now();
   if (!widgetsDataCache.data || now - widgetsDataCache.at > 5_000) {
@@ -2171,6 +2245,7 @@ async function computeWidgetData(device) {
       notifications: providerNotifications(),
     };
     widgetsDataCache.at = now;
+    recordHistory().catch(() => {});
   }
   const devRow = db.prepare('SELECT app_version FROM devices WHERE id = ?').get(device);
   const connection = {
@@ -2181,10 +2256,17 @@ async function computeWidgetData(device) {
   };
   const data = {};
   for (const w of db.prepare('SELECT id, type FROM widgets ORDER BY page, position, id').all()) {
-    data[w.id] = w.type === 'connection' ? connection
+    let payload = w.type === 'connection' ? connection
       : w.type === 'clock' ? null
       : (Object.prototype.hasOwnProperty.call(widgetsDataCache.data, w.type)
         ? widgetsDataCache.data[w.type] : null);
+    // Task 3.9: sparkline history rides on the system + processes payloads.
+    if (payload && w.type === 'system') {
+      payload = { ...payload, history: { mem: historyRing.mem.slice(), load: historyRing.load.slice() } };
+    } else if (payload && w.type === 'processes') {
+      payload = { ...payload, history: { cpu: historyRing.cpu.slice() } };
+    }
+    data[w.id] = payload;
   }
   return { ts: widgetsDataCache.at, data };
 }
@@ -2214,12 +2296,11 @@ app.post('/widgets', { preHandler: [deviceAuth, requireEnroller] }, async (req, 
     return reply.code(400).send({ error: "size must be 'sm', 'md' or 'wide'" });
   }
   const config = b.config === undefined ? def.default_config : b.config;
-  if (!isPlainObject(config)) {
-    return reply.code(400).send({ error: 'config must be a JSON object' });
-  }
+  const cfgErr = widgetConfigError(config);
+  if (cfgErr) return reply.code(400).send({ error: cfgErr });
   const page = b.page === undefined ? 0 : b.page;
-  if (!Number.isInteger(page) || page < 0 || page > 99) {
-    return reply.code(400).send({ error: 'page must be an integer 0..99' });
+  if (!Number.isInteger(page) || page < 0 || page > 999 || !pageExists(page)) {
+    return reply.code(400).send({ error: 'page must be an existing page id' });
   }
   const base = slugifyActionId(title) || b.type;
   let id = base;
@@ -2254,15 +2335,18 @@ app.patch('/widgets/:id', { preHandler: [deviceAuth, requireEnroller] }, async (
   }
   let configStr = row.config;
   if (b.config !== undefined) {
-    if (!isPlainObject(b.config)) {
-      return reply.code(400).send({ error: 'config must be a JSON object' });
-    }
+    const cfgErr = widgetConfigError(b.config);
+    if (cfgErr) return reply.code(400).send({ error: cfgErr });
     configStr = JSON.stringify(b.config);
+  }
+  const page = b.page !== undefined ? b.page : row.page;
+  if (!Number.isInteger(page) || page < 0 || page > 999 || !pageExists(page)) {
+    return reply.code(400).send({ error: 'page must be an existing page id' });
   }
   const enabled = b.enabled !== undefined
     ? (b.enabled === true ? 1 : 0) : row.enabled;
-  db.prepare('UPDATE widgets SET title = ?, config = ?, size = ?, enabled = ? WHERE id = ?')
-    .run(title, configStr, size, enabled, req.params.id);
+  db.prepare('UPDATE widgets SET title = ?, config = ?, size = ?, enabled = ?, page = ? WHERE id = ?')
+    .run(title, configStr, size, enabled, page, req.params.id);
   invalidateWidgetData();
   app.log.info({ by: req.device, widget: req.params.id }, 'widget updated');
   return { ok: true, widget: widgetRow(getWidgetStmt.get(req.params.id)) };
@@ -2300,6 +2384,184 @@ app.post('/widgets/reorder', { preHandler: [deviceAuth, requireEnroller] }, asyn
   invalidateWidgetData();
   app.log.info({ by: req.device, count: full.length }, 'widgets reordered');
   return { ok: true, widgets: listWidgets.all().map(widgetRow) };
+});
+
+// --- Task 3.9 (v0.22.0): dashboard pages, theme + templates ------------------
+// Pages are the pager tabs on the phone (widgets.page references pages.id).
+// The last page can never be deleted; widgets on a deleted page fall back to
+// page 0 (or the lowest remaining page). Theme is one settings row. Templates
+// replace or append a ready-made page+widget set. All writes are can_enroll.
+const THEME_IDS = new Set(['phonebox', 'amoled', 'neumorphism', 'depth']);
+const listPagesStmt = db.prepare('SELECT id, name, icon, position FROM pages ORDER BY position, id');
+const getPageStmt = db.prepare('SELECT id, name, icon, position FROM pages WHERE id = ?');
+const pageRow = r => ({ id: r.id, name: r.name, icon: r.icon || '', position: r.position });
+const getTheme = () => db.prepare("SELECT value FROM settings WHERE key = 'theme'").get()?.value || 'phonebox';
+
+const TEMPLATES = [
+  {
+    id: 'system', name: 'System monitor',
+    description: 'Rig health at a glance: processes, memory, pm2, docker and a clock.',
+    pages: [{ name: 'System', icon: '▤' }],
+    widgets: [
+      { type: 'processes', title: 'Processes', page: 0, size: 'wide', config: {} },
+      { type: 'system', title: 'System', page: 0, size: 'md', config: {} },
+      { type: 'pm2', title: 'PM2', page: 0, size: 'md', config: {} },
+      { type: 'docker', title: 'Docker', page: 0, size: 'sm', config: {} },
+      { type: 'clock', title: 'Clock', page: 0, size: 'md', config: {} },
+    ],
+  },
+  {
+    id: 'media', name: 'Media',
+    description: 'Now playing, the latest clip, mirrored notifications and a clock.',
+    pages: [{ name: 'Media', icon: '♪' }],
+    widgets: [
+      { type: 'media', title: 'Now playing', page: 0, size: 'wide', config: {} },
+      { type: 'clip', title: 'Clipboard', page: 0, size: 'wide', config: {} },
+      { type: 'notifications', title: 'Notifications', page: 0, size: 'wide', config: {} },
+      { type: 'clock', title: 'Clock', page: 0, size: 'md', config: {} },
+    ],
+  },
+  {
+    id: 'control', name: 'Control',
+    description: 'Quick actions, fleet status and top processes.',
+    pages: [{ name: 'Fleet', icon: '⇉' }],
+    widgets: [
+      { type: 'actions', title: 'Actions', page: 0, size: 'wide', config: {} },
+      { type: 'fleet', title: 'Fleet', page: 0, size: 'md', config: {} },
+      { type: 'processes', title: 'Processes', page: 0, size: 'wide', config: {} },
+    ],
+  },
+];
+
+app.get('/pages', { preHandler: deviceAuth }, async () => ({
+  pages: listPagesStmt.all().map(pageRow),
+}));
+
+app.post('/pages', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const b = req.body || {};
+  const name = typeof b.name === 'string' ? b.name.trim() : '';
+  if (!name || name.length > 40) {
+    return reply.code(400).send({ error: 'name must be a string (1..40 chars)' });
+  }
+  const icon = b.icon === undefined ? '' : (typeof b.icon === 'string' ? b.icon.trim() : null);
+  if (icon === null || [...icon].length > 8) {
+    return reply.code(400).send({ error: 'icon must be a short glyph (0..8 chars)' });
+  }
+  const id = db.prepare('SELECT COALESCE(MAX(id), -1) + 1 AS m FROM pages').get().m;
+  const pos = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS m FROM pages').get().m;
+  db.prepare('INSERT INTO pages (id, name, icon, position) VALUES (?, ?, ?, ?)').run(id, name, icon, pos);
+  app.log.info({ by: req.device, page: id, name }, 'page created');
+  return reply.code(201).send({ ok: true, page: pageRow(getPageStmt.get(id)) });
+});
+
+app.patch('/pages/:id', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return reply.code(400).send({ error: 'page id must be an integer' });
+  const row = getPageStmt.get(id);
+  if (!row) return reply.code(404).send({ error: 'unknown page' });
+  const b = req.body || {};
+  const name = b.name !== undefined ? (typeof b.name === 'string' ? b.name.trim() : '') : row.name;
+  if (!name || name.length > 40) {
+    return reply.code(400).send({ error: 'name must be a string (1..40 chars)' });
+  }
+  const icon = b.icon !== undefined ? (typeof b.icon === 'string' ? b.icon.trim() : null) : row.icon;
+  if (icon === null || [...icon].length > 8) {
+    return reply.code(400).send({ error: 'icon must be a short glyph (0..8 chars)' });
+  }
+  db.prepare('UPDATE pages SET name = ?, icon = ? WHERE id = ?').run(name, icon, id);
+  app.log.info({ by: req.device, page: id }, 'page updated');
+  return { ok: true, page: pageRow(getPageStmt.get(id)) };
+});
+
+app.delete('/pages/:id', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return reply.code(400).send({ error: 'page id must be an integer' });
+  const row = getPageStmt.get(id);
+  if (!row) return reply.code(404).send({ error: 'unknown page' });
+  const remaining = listPagesStmt.all().filter(p => p.id !== id);
+  if (remaining.length === 0) {
+    return reply.code(409).send({ error: 'cannot delete the last page' });
+  }
+  // Deleted page's widgets move to page 0 when it survives, else the lowest
+  // remaining page (deleting Home promotes the next page).
+  const target = remaining.some(p => p.id === 0) ? 0 : remaining[0].id;
+  const tx = db.transaction(() => {
+    db.prepare('UPDATE widgets SET page = ? WHERE page = ?').run(target, id);
+    db.prepare('DELETE FROM pages WHERE id = ?').run(id);
+  });
+  tx();
+  invalidateWidgetData();
+  app.log.info({ by: req.device, page: id, movedTo: target }, 'page deleted');
+  return { ok: true, id, moved_to: target, pages: listPagesStmt.all().map(pageRow) };
+});
+
+app.get('/settings/theme', { preHandler: deviceAuth }, async () => ({ theme: getTheme() }));
+
+app.put('/settings/theme', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const theme = (req.body || {}).theme;
+  if (typeof theme !== 'string' || !THEME_IDS.has(theme)) {
+    return reply.code(400).send({ error: 'theme must be one of: phonebox, amoled, neumorphism, depth' });
+  }
+  db.prepare("INSERT INTO settings (key, value) VALUES ('theme', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .run(theme);
+  app.log.info({ by: req.device, theme }, 'theme changed');
+  return { ok: true, theme };
+});
+
+app.get('/templates', { preHandler: deviceAuth }, async () => ({
+  templates: TEMPLATES.map(t => ({
+    id: t.id, name: t.name, description: t.description,
+    pages: t.pages.map(p => p.name), widgets: t.widgets,
+  })),
+}));
+
+app.post('/templates/:id/apply', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const tpl = TEMPLATES.find(t => t.id === req.params.id);
+  if (!tpl) return reply.code(404).send({ error: 'unknown template' });
+  const mode = (req.body || {}).mode === undefined ? 'replace' : req.body.mode;
+  if (mode !== 'replace' && mode !== 'append') {
+    return reply.code(400).send({ error: "mode must be 'replace' or 'append'" });
+  }
+  const ts = nowIso();
+  const result = db.transaction(() => {
+    if (mode === 'replace') {
+      db.prepare('DELETE FROM widgets').run();
+      db.prepare('DELETE FROM pages').run();
+    }
+    const maxPageId = db.prepare('SELECT COALESCE(MAX(id), -1) AS m FROM pages').get().m;
+    const maxPos = db.prepare('SELECT COALESCE(MAX(position), -1) AS m FROM pages').get().m;
+    const insPage = db.prepare('INSERT INTO pages (id, name, icon, position) VALUES (?, ?, ?, ?)');
+    const createdPages = [];
+    tpl.pages.forEach((p, i) => {
+      const pid = maxPageId + 1 + i;
+      const pos = maxPos + 1 + i;
+      insPage.run(pid, p.name, p.icon || '', pos);
+      createdPages.push(pageRow(getPageStmt.get(pid)));
+    });
+    const insWidget = db.prepare(`INSERT INTO widgets
+      (id, type, title, config, page, position, size, enabled, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`);
+    const createdWidgets = [];
+    for (const w of tpl.widgets) {
+      const def = WIDGET_TYPE_MAP.get(w.type);
+      if (!def) continue;
+      const title = w.title || def.name;
+      const base = slugifyActionId(title) || w.type;
+      let id = base;
+      for (let n = 2; getWidgetStmt.get(id) && n < 200; n++) id = `${base}-${n}`;
+      const pageId = createdPages[w.page || 0]?.id ?? createdPages[0].id;
+      const pos = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM widgets WHERE page = ?')
+        .get(pageId).p;
+      insWidget.run(id, w.type, title, JSON.stringify(w.config || {}), pageId, pos,
+        w.size || def.size, ts);
+      createdWidgets.push(widgetRow(getWidgetStmt.get(id)));
+    }
+    return { pages: createdPages, widgets: createdWidgets };
+  })();
+  invalidateWidgetData();
+  app.log.info({ by: req.device, template: tpl.id, mode, pages: result.pages.length,
+    widgets: result.widgets.length }, 'template applied');
+  return { ok: true, mode, template: tpl.id, pages: result.pages, widgets: result.widgets };
 });
 
 // --- Task 3.8 (v0.21.0): AI-agent approval REST ------------------------------

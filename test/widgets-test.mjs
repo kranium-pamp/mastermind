@@ -174,30 +174,30 @@ async function main() {
     'app_version' in conn && typeof conn.hub === 'string', { conn });
 
   check('actions: enabled catalog entries {id,label,kind,target,destructive}',
-    Array.isArray(d.actions) && d.actions.length > 0 &&
-    d.actions.every(a => typeof a.id === 'string' && typeof a.label === 'string' &&
+    Array.isArray(d[idOfType('actions')]) && d[idOfType('actions')].length > 0 &&
+    d[idOfType('actions')].every(a => typeof a.id === 'string' && typeof a.label === 'string' &&
       (a.kind === 'shell' || a.kind === 'phone') && typeof a.target === 'string' &&
-      typeof a.destructive === 'boolean'), { count: d.actions?.length });
+      typeof a.destructive === 'boolean'), { count: d[idOfType('actions')]?.length });
 
-  const fleet = d.fleet;
+  const fleet = d[idOfType('fleet')];
   const rigRow = Array.isArray(fleet) ? fleet.find(x => x.id === 'rig') : null;
   check('fleet: rows with online/caps, rig online', Array.isArray(fleet) && fleet.length >= 2 &&
     rigRow && rigRow.online === true && Array.isArray(rigRow.caps) &&
     fleet.every(x => typeof x.id === 'string' && typeof x.online === 'boolean' &&
       Array.isArray(x.caps) && 'app_version' in x), { fleet });
 
-  const sys = d.system;
+  const sys = d[idOfType('system')];
   check('system: uptime/mem/disk/load sane numbers', sys &&
     sys.uptime_s > 0 && sys.mem_total > 0 && sys.mem_used_pct > 0 && sys.mem_used_pct <= 100 &&
     sys.disk_used_pct > 0 && sys.disk_used_pct <= 100 && sys.disk_free > 0 &&
     typeof sys.load1 === 'number' && sys.load1 >= 0, { system: sys });
 
-  const pm2 = d.pm2;
+  const pm2 = d[idOfType('pm2')];
   check('pm2: online/total/names includes mastermind', pm2 &&
     pm2.total > 0 && pm2.online > 0 && pm2.online <= pm2.total &&
     Array.isArray(pm2.names) && pm2.names.includes('mastermind'), { pm2: { ...pm2, names: pm2?.names?.slice(0, 5) } });
 
-  const docker = d.docker;
+  const docker = d[idOfType('docker')];
   check('docker: {running,total} or null', docker === null ||
     (typeof docker.running === 'number' && typeof docker.total === 'number' &&
       docker.running >= 0 && docker.total >= docker.running),
@@ -209,20 +209,20 @@ async function main() {
       typeof m.title === 'string' && typeof m.artist === 'string' &&
       typeof m.playing === 'boolean'), { media });
 
-  const clip = d.clip;
+  const clip = d[idOfType('clip')];
   check('clip: null or {text,from,ts,has_image,pinned}', clip === null ||
     (typeof clip.text === 'string' && clip.text.length <= 200 &&
       typeof clip.from === 'string' && 'ts' in clip &&
       typeof clip.has_image === 'boolean' && typeof clip.pinned === 'boolean'), { clip });
 
-  check('notifications: array of ≤5 {app,title,text,ts,from}', Array.isArray(d.notifications) &&
-    d.notifications.length <= 5 &&
-    d.notifications.every(n => typeof n.app === 'string' && typeof n.title === 'string' &&
+  check('notifications: array of ≤5 {app,title,text,ts,from}', Array.isArray(d[idOfType('notifications')]) &&
+    d[idOfType('notifications')].length <= 5 &&
+    d[idOfType('notifications')].every(n => typeof n.app === 'string' && typeof n.title === 'string' &&
       typeof n.text === 'string' && typeof n.ts === 'number' && typeof n.from === 'string'),
-    { count: d.notifications?.length });
+    { count: d[idOfType('notifications')]?.length });
 
   // Task 3.7 (v0.20.0): processes provider + clock (no hub data).
-  const proc = d.processes;
+  const proc = d[idOfType('processes')];
   check('processes: {ts,total_cpu,items[]} with ≤16 numeric rows', proc &&
     typeof proc.ts === 'number' && typeof proc.total_cpu === 'number' &&
     Array.isArray(proc.items) && proc.items.length > 0 && proc.items.length <= 16 &&
@@ -235,8 +235,8 @@ async function main() {
       top: proc?.items?.slice(0, 3) });
   check('clock: seeded, registry entry, data entry null',
     full.some(w => w.type === 'clock') &&
-    types.some(t => t.type === 'clock') && d.clock === null,
-    { clockData: d.clock });
+    types.some(t => t.type === 'clock') && d[idOfType('clock')] === null,
+    { clockData: d[idOfType('clock')] });
 
   // 7) ~5s cache: two immediate calls return the same ts
   const again = await rest('rig', 'GET', '/widgets/data');
