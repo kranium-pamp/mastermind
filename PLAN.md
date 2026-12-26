@@ -695,3 +695,19 @@ leo: "the subtle glassmorphism in phonebox with the home assistant like customib
 ## Tests
 - test/layout-test.mjs (self-cleaning): POST /widgets/layout atomic reorder (positions + page move + size change), page create/rename via layout, invalid size → 400, unknown widget id → 404/400, can_enroll gate, layout round-trip restores; regressions (dashboards, widgets, approvals, actions, notify, media-clip, input, phone-control, screen); testDebugUnitTest.
 - Release v0.23.0 (versionCode 26), Android only; CHANGELOG '## Task 3.10 — Glass UI kit + HA-style edit mode (v0.23.0)'; docs/PROTOCOL.md v1.16 (layout endpoint).
+
+---
+
+# Plan v0.24.0 — Task 3.11 Fix self-update: hub-mediated release check
+
+leo: "app doesnt find updates itself anymore?" Root cause candidates: the app polls api.github.com unauthenticated (60 req/h per IP — shared with the rig's CI polling when on home wifi; REPO constant still the old `chog-pamp/mastermind` → 301 → numeric repo path), so checks can 403/back off and the notification never fires.
+
+## Hub
+- `GET /app/latest` (deviceAuth) → `{version, tag, apk_url, size, published_at, notes, fetched_at, stale?}`: hub fetches `https://api.github.com/repos/kranium-pamp/mastermind/releases/latest` server-side with the PAT from `~/homelab/rn-kranium-app/.secrets/gh-token` (or env `GH_TOKEN`), caches to `data/app/latest.json`, refreshes when older than 5 min; on GitHub failure serves stale cache (`stale:true`) or 502. Never log the token. Parse: tag_name strip leading v → version; apk_url = asset `app-release.apk` browser_download_url; size; published_at; body → notes (first 500 chars).
+- Optional `GET /app/apk` streaming the cached APK is NOT needed (download stays from GitHub asset URL).
+
+## Android (v0.24.0, versionCode 27)
+- `UpdateChecker`: add `@Volatile var hubBase: String?` (set in MastermindService start + MainActivity from ConfigStore httpBase); `checkLatest()` / `checkLatestConditional()` try `GET {hubBase}/app/latest` (mTLS via CertAuth, 15s timeout) first and map to UpdateInfo(version, apk_url); fall back to the existing GitHub path on any failure (keep ETag/backoff for the fallback). DownloadManager flow unchanged (apk_url from the hub response).
+- Panel hero: small "UPDATE" chip next to the bell when `UpdateChecker.latest` is newer than installed → tap opens the existing update dialog; refresh `UpdateChecker.latest` after each foreground check.
+- Test: test/app-latest-test.mjs — 401/403 without device auth, 200 with rig cert → shape {version, apk_url} equals the live latest release tag and asset URL; cache file written; stale fallback (temporarily point repo var to an invalid repo via env override `APP_RELEASE_REPO` → serves stale or 502 without crashing). Regressions: layout 19, dashboards 53, widgets 42, approvals 22, actions 25, notify 12, media-clip 29, input 12, phone-control 18, screen 19.
+- Build, versionCode 27 / 0.24.0, tag v0.24.0, release, pm2 restart, verify /app/latest live + /releases/latest.
