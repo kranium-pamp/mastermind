@@ -774,3 +774,33 @@ pages:
 
 ## Order
 - Dispatch both in parallel. Agent A must not touch studio/; Agent B must not touch server.mjs/android/package.json. If B needs a contract change, note it in the report instead of editing hub code.
+
+---
+
+# Plan v0.27.0 — Task 3.14 Homelab widget/page (our version of Rontaro/phonebox-homelab)
+
+leo: "lets add our own version of this github.com/Rontaro/phonebox-homelab". Their version = a Python cron script on the server pushing stats/Docker/Sonarr/Radarr/Jellyfin/Uptime Kuma/Pi-hole/backups to PhoneBox over pinned TLS + two Custom HTML widgets + notifications. Ours is better by construction: the hub runs ON the rig — no cron, no push, no TLS pinning; it is a hub provider + widget types + hub-side alert transitions.
+
+## Hub
+- WIDGET_TYPES += `homelab` (name "Homelab", wide, default h 2, description "machine, docker, pm2, pihole, services, backups", requires "hub on the rig") and `status` (name "Status", md, compact tile, requires "hub on the rig").
+- Provider `homelab` (own cache TTL ~20 s, async probes with 2 s timeouts, total budget ≤ 3 s; never throws → nulls):
+  - machine: `{hostname, temp_c, cpu_pct, mem_used_pct, disk_used_pct, uptime_s}` (reuse system provider helpers; temp from /sys/class/thermal/thermal_zone0/temp or /sys/class/hwmon).
+  - docker: `{running, total, stopped:[names ≤5]}` from `docker ps -a --format '{{.Names}} {{.State}}'`.
+  - pm2: `{online, total, stopped:[names ≤5]}` from `pm2 jlist`.
+  - pihole: `{blocked_pct, blocking}` or null — try Pi-hole v6 API on the local container (`PIHOLE_PASSWORD` env or `data/pihole-password` file, POST /api/auth → GET /api/stats/summary + /api/dns/blocking); if no credentials → null (box hidden). Inspect the live container first (`docker exec pihole ...`, ~/homelab/pihole/etc-pihole/pihole.toml) and report what works.
+  - services: `[{name, url, up, ms}]` — default list: mind.kranium.me (http://127.0.0.1:7020/health), watch.kranium.me, ai.kranium.me, drive.kranium.me, truestudy.app, hq.kranium.me, vault.kranium.me; override via `data/homelab-services.json` ([{name,url}]) read per call.
+  - backups: `[{name, age_h}]` — default dirs ~/homelab/backups ('backups'), ~/homelab/pixel-backup ('pixel-backup'); override `data/homelab-backups.json` ([{name, path}]).
+  - `problems`: [strings] — service down, disk > 90, mem > 90, temp > 80, backup > 48 h; `status`: 'ok' | 'warn' | 'bad' (bad = any service down or disk > 95).
+  - `status` provider: {hostname, status, problems_count, temp_c, cpu_pct, mem_used_pct, disk_used_pct}.
+- Alerts (hub, 60 s interval, in-memory transition state + 6 h re-notify cooldown): service down/up, disk > 90, backup > 48 h → fan-out the existing notification shape `{from:'hub', app:'Homelab', title, text, ts}` to all online devices (same path as notify_evt fan-out; do NOT insert fake device rows; if the fan-out helper needs a device, reuse the notify broadcast function directly).
+- Template `homelab`: page "Homelab" with widgets: homelab 4x2 + status 2x1 (config {}); appended to /templates.
+
+## Android (v0.27.0, versionCode 29)
+- Renderer `homelab` (uses w/h): status line (✓ All good / ⚠ N problems, accent green/amber/red), 4 square stat tiles (TEMP °C, CPU %, RAM %, DISK % with amber/red levels: cpu>80, mem>85, disk>85 amber; disk>95, temp>80 red), DOCKER row (running/total + stopped names muted), PM2 row (online/total + stopped names), PIHOLE row (blocked % + BLOCKING ON/OFF) when present, SERVICES dots row (green/red per service + name + ms for down ones), BACKUPS line (name age). Empty/loading state.
+- Renderer `status`: compact tile — dot + hostname + 4 mini values.
+- Studio previews (studio/js/widgets.js): add simple previews for `homelab` and `status` matching the shapes.
+
+## Tests
+- test/homelab-test.mjs (self-cleaning): /widgets/data has homelab + status (create temp widgets if none, delete after), shape checks (numeric machine fields, docker/pm2 totals ≥ running, services non-empty with booleans + ms, backups entries, problems array, status enum), override file test (temp data/homelab-services.json with an unreachable URL → its `up` false and it appears in problems; restore/remove), template `homelab` present in GET /templates, alert transition smoke (optional: call the evaluate function via a test hook if exported, else document untested). Regressions: config-model 97, app-latest 18, layout 19, dashboards 53, widgets 42, approvals 22, actions 25, notify 12, media-clip 29, input 12, phone-control 18, screen 19; testDebugUnitTest.
+- Restore leo's live dashboard (pages Home + test, 15 widgets, theme as found) and any files you touched. No WS sims as real device ids.
+- Build, versionCode 29 / 0.27.0, tag v0.27.0, release, pm2 restart, verify /widgets/data homelab live + /releases/latest. docs/PROTOCOL.md v1.19, CHANGELOG '## Task 3.14 — Homelab widget (v0.27.0)'.
