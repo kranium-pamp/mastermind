@@ -673,6 +673,7 @@ function failPendingInputFor(device) {
 const nowIso = () => new Date().toISOString();
 
 function closeWith(ws, code, reason) {
+  try { app.log.warn({ code, reason }, 'ws closed by hub'); } catch {}
   try { ws.close(code, reason); } catch { try { ws.terminate(); } catch {} }
 }
 function sendFrame(ws, frame) {
