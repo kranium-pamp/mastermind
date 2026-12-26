@@ -711,3 +711,66 @@ leo: "app doesnt find updates itself anymore?" Root cause candidates: the app po
 - Panel hero: small "UPDATE" chip next to the bell when `UpdateChecker.latest` is newer than installed → tap opens the existing update dialog; refresh `UpdateChecker.latest` after each foreground check.
 - Test: test/app-latest-test.mjs — 401/403 without device auth, 200 with rig cert → shape {version, apk_url} equals the live latest release tag and asset URL; cache file written; stale fallback (temporarily point repo var to an invalid repo via env override `APP_RELEASE_REPO` → serves stale or 502 without crashing). Regressions: layout 19, dashboards 53, widgets 42, approvals 22, actions 25, notify 12, media-clip 29, input 12, phone-control 18, screen 19.
 - Build, versionCode 27 / 0.24.0, tag v0.24.0, release, pm2 restart, verify /app/latest live + /releases/latest.
+
+---
+
+# Plan v0.25.0 + v0.26.0 — Dashboard config model + Studio (two agents in parallel)
+
+leo: "i want a interface where i design the panels and then add them to the ui, like the phonebox web site... customize the themes and colors fully, aswell as resizing the widgets. maybe a yaml based editor like home assistant is the best way forward?" → yes to YAML as the document format + Advanced tab; visual Studio is the primary editor. "do both parallelly with subagents".
+
+## Shared contract (BOTH agents follow this exactly)
+
+### Widget sizing (replaces sm|md|wide as the truth)
+- Every widget has `w` (1..4, columns of a 4-col grid) and `h` (1..3, height units). Migration 016 adds `w INTEGER, h INTEGER` to widgets; NULL → derived from legacy `size`: sm→1x1, md→2x1, wide→4x2. New rows default md → 2x1.
+- API widget JSON: `{id, type, title, icon, color, config, page, position, w, h, size}` where `size` is the legacy string derived from w/h (w>=4→'wide'; w==2&&h==1→'md'; w==1&&h==1→'sm'; else 'custom').
+- POST /widgets {type, title?, page?, w?, h?, config?}; PATCH /widgets/:id {w?, h?, ...}; POST /widgets/layout widgets:[{id, page, position, w?, h?, config?}] all accept w 1..4 / h 1..3 (400 `bad_size` otherwise).
+
+### Themes
+- Migration 016: `themes(id TEXT PK, name TEXT, tokens TEXT, created_at TEXT)`.
+- Token schema (all hex `#rrggbb` unless noted; ints):
+  bg, glowA, glowB, card, cardTint (0..100), border, text, muted, accent, cpu, ram, net, disk, blur (0..80 dp), radius (4..32 dp), glass (0..100), shadow ('soft'|'none'|'neumorph').
+- Built-in palettes (phonebox, amoled, neumorphism, depth) are converted to token objects (exported as `THEME_TOKENS` in server.mjs; GET /themes returns builtins with their tokens).
+- `settings.theme` = 'phonebox'|'amoled'|'neumorphism'|'depth'|'custom:<id>'.
+- GET /themes (device auth) → `{builtins:[{id,name,tokens}], custom:[{id,name,tokens}]}`
+- POST /themes {name, tokens} (can_enroll) → 201 `{id, name, tokens}` (id slug from name, dedup suffix); PATCH /themes/:id {name?, tokens?}; DELETE /themes/:id (if it was the active theme → reset to 'phonebox').
+- PUT /settings/theme {theme} accepts `custom:<id>` (404 unknown_theme).
+
+### YAML document — `GET /dashboard.yaml` / `PUT /dashboard.yaml`
+- GET (device auth) → text/yaml:
+```yaml
+theme: phonebox
+pages:
+  - name: Home
+    icon: "⌂"
+    widgets:
+      - type: processes
+        title: Processes
+        icon: "◈"
+        color: "#FF4D8F"
+        size: {w: 4, h: 2}
+        config: {}
+```
+- PUT (can_enroll, body text/yaml): optional top-level `themes:` map `{<slug>: {name, ...tokens}}` (creates/updates custom themes), `theme: <id>` (builtin or custom:<slug>), `pages:` list. Apply atomically: pages upserted (by name; delete pages not listed except keep at least one), widgets matched by id when given else by (page,type,title); widgets not listed are DELETED (YAML is the full document). Widgets validated against WIDGET_TYPES (unknown type → 400), size w 1..4 h 1..3, color/icon/config validated as today. Returns `{ok:true, theme, pages, widgets}`; 400 `{error, path?}` on validation failure with NO changes applied. js-yaml (`npm i js-yaml`).
+
+### Studio routes (hub)
+- GET /studio → studio/index.html; GET /studio/* → static files from `studio/` (no auth — the page itself carries no data; all API calls need the token).
+- GET /studio/vendor/js-yaml.min.js → node_modules/js-yaml/dist/js-yaml.min.js (window.jsyaml).
+- POST /studio/session (device auth) → `{token, url: "https://mind.kranium.me/studio#t=<token>", expires_at}`; token = 32 hex, TTL 2h, in-memory map token → {device, can_enroll}.
+- Auth middleware: a request with header `x-studio-token: <valid token>` is authenticated as that device (deviceAuth path 'studio_token', same can_enroll rules).
+- GET /studio/session (studio token) → `{device, can_enroll, expires_at}`.
+
+## Agent A — v0.25.0 (hub API + Android + studio plumbing)
+- server.mjs + migrations/016-dashboard-model.sql (w/h, themes) + package.json (js-yaml) + studio static/session routes + vendor js-yaml.
+- Android v0.25.0 (versionCode 28): 4-col grid with per-widget span (w) and height (h): LazyVerticalGrid(GridCells.Fixed(4)), unit height ~ h*112dp (+content), renderers adapt (processes shows more rows when taller, etc.); ThemePalette built from token objects — fetch GET /themes, apply custom theme tokens incl. blur/radius/glass/shadow; Settings → Appearance lists built-ins + custom; Settings → "Open Studio" → POST /studio/session → Intent VIEW url; editor size control = w/h steppers.
+- Tests: test/config-model-test.mjs (themes CRUD + validation + custom:<id> active + delete-active resets; w/h on POST/PATCH/layout + bad_size 400; GET/PUT dashboard.yaml round-trip incl. themes + full-document delete + invalid YAML 400 no changes; studio session token auth: POST /studio/session as rig, then GET /widgets with x-studio-token 200, bad token 403, /studio/session identity; static /studio 200 + vendor js-yaml 200). Regressions: app-latest 18, layout 19, dashboards 53, widgets 42, approvals 22, actions 25, notify 12, media-clip 29, input 12, phone-control 18, screen 19; testDebugUnitTest. Restore leo's live dashboard exactly (pages Home+test, 15 widgets, theme neumorphism) and any custom themes you create.
+- Build, versionCode 28 / 0.25.0, tag v0.25.0, release, pm2 restart, verify. Do NOT create files under studio/ (Agent B owns that dir).
+
+## Agent B — v0.26.0 (Studio frontend, `studio/` only)
+- New dir `studio/`: index.html, style.css, app.js (+ any modules) — vanilla JS, no build step, no frameworks. Dark glass aesthetic matching the app (deep blur backdrop, translucent cards, hot-pink accent #FF4D8F, Inter/system font). Desktop 3-pane layout (>=1100px) AND usable on a phone (<700px: palette as bottom sheet, inspector as sheet).
+- Reads token from location.hash `#t=...`; every API call adds header `x-studio-token`. Base = same origin.
+- API used: GET /studio/session, GET /widgets (types+widgets), GET /pages, GET /widgets/data (live values, poll 5s), GET /themes, POST/PATCH/DELETE /themes, PUT /settings/theme, GET/PUT /dashboard.yaml, GET /templates, POST /widgets/layout, POST/DELETE /widgets.
+- UI: top bar (logo, page tabs + add/rename/delete, theme select, Undo/Redo, YAML toggle, Preview toggle, Save/Publish with dirty state + result toast); left palette (11+ widget types with requires hints + search + templates list → apply replace/append with confirm); center phone frame (390x844 rounded, deep-blur backdrop from active theme tokens) with 4-col grid: widgets rendered as live previews per type (simple but faithful: eyebrow, big value, bars, avatars, sparkline from /widgets/data), click = select (accent ring), drag = reorder (pointer events, animated placeholder), bottom-right resize handle = drag to w 1..4 / h 1..3 snapped with ghost outline, drop outside frame = no-op; right inspector (title, icon glyph, colour swatches + hex input, w/h steppers, type-specific config, delete); theme editor drawer (every token: colour input + hex for colours; sliders for cardTint/blur/radius/glass; shadow select; live preview on canvas; "Save as theme" → POST /themes then PUT /settings/theme; delete custom theme); YAML tab (textarea from GET /dashboard.yaml, validate/apply via PUT, error shown with message; "Download .yaml" + "Load file"); keyboard: Delete removes selection, Ctrl/Cmd+Z undo, Ctrl/Cmd+S save.
+- Testing (no server.mjs edits): write a local mock harness under studio/dev/ (node http server serving studio/ + mock API with the contract shapes, port 3999) and verify with headless Chromium/Playwright screenshots at 1440x900 and 390x844: load, select widget, resize, reorder, theme change, YAML round-trip, save (mock). Keep dev harness small and clearly dev-only. Commit only studio/ files; push (pull --rebase on conflict). No APK needed.
+
+## Order
+- Dispatch both in parallel. Agent A must not touch studio/; Agent B must not touch server.mjs/android/package.json. If B needs a contract change, note it in the report instead of editing hub code.
