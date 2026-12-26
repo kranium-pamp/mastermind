@@ -354,10 +354,15 @@ svg { display: block; }
   transform: scale(1.015); transition: none;
 }
 .wcard.ph {
-  border: 1.5px dashed color-mix(in srgb, var(--t-accent) 72%, transparent) !important;
-  background: color-mix(in srgb, var(--t-accent) 9%, transparent) !important;
+  border: 1.5px dashed color-mix(in srgb, var(--t-accent) 72%, transparent);
+  background: color-mix(in srgb, var(--t-accent) 9%, transparent);
   box-shadow: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
   outline: none !important;
+  animation: phPulse 1.3s ease-in-out infinite;
+}
+@keyframes phPulse {
+  0%, 100% { border-color: color-mix(in srgb, var(--t-accent) 58%, transparent); background: color-mix(in srgb, var(--t-accent) 7%, transparent); }
+  50% { border-color: color-mix(in srgb, var(--t-accent) 95%, transparent); background: color-mix(in srgb, var(--t-accent) 15%, transparent); }
 }
 .wcard.ph > * { visibility: hidden; }
 .wcard.resizing { outline: 1.5px dashed var(--t-accent); outline-offset: 2px; }
