@@ -912,3 +912,107 @@ Response `200`:
   card). DownloadManager/FileProvider flow unchanged, `apk_url` comes from
   the hub response. `UpdateChecker.latest` is refreshed after every
   foreground check.
+
+## v1.18 (additive — Task 3.12: dashboard config model + Studio plumbing)
+
+The dashboard is now a config model rather than a fixed sm|md|wide layout:
+widgets carry `w`/`h` on a 4-column grid, themes are token objects (built-in
+or custom), and the whole dashboard can be read/written as one YAML document.
+The Studio frontend (v0.26.0, `studio/`) is served by the hub and talks to the
+same API with a short-lived `x-studio-token`.
+
+### Widget sizing
+
+- `widgets.w` (1..4 columns of the 4-col grid) and `widgets.h` (1..3 height
+  units); migration 016 adds the columns. Rows with NULL derive from the legacy
+  `size`: `sm`→1x1, `md`→2x1, `wide`→4x2; new rows default `md`→2x1.
+- Widget JSON: `{id, type, title, config, page, position, w, h, size, enabled,
+  created_at}` where `size` is a derived legacy label (`w>=4`→`wide`,
+  `2x1`→`md`, `1x1`→`sm`, else `custom`).
+- `POST /widgets`, `PATCH /widgets/:id` and `POST /widgets/layout` accept
+  `w` 1..4 / `h` 1..3 (integers). Out-of-range or non-integer → `400
+  {"error":"bad_size","detail":"…"}`. Legacy `size` is still accepted on
+  writes (mapped to its span). `PATCH` with only `w` or only `h` keeps the
+  other dimension.
+
+### Themes (token schema)
+
+- Migration 016 adds `themes(id TEXT PK, name TEXT, tokens TEXT, created_at TEXT)`.
+- Token object (all colours `#rrggbb`; ints): `bg, glowA, glowB, card,
+  cardTint 0..100, border, text, muted, accent, cpu, ram, net, disk, blur
+  0..80 (dp), radius 4..32 (dp), glass 0..100, shadow soft|none|neumorph`.
+  Every key is required; unknown keys are rejected.
+- Built-in palettes `phonebox, amoled, neumorphism, depth` are exported as
+  `THEME_TOKENS` in `server.mjs` and returned with their tokens.
+- `GET /themes` (device auth) → `{builtins:[{id,name,tokens}],
+  custom:[{id,name,tokens}]}`.
+- `POST /themes {name, tokens}` (can_enroll) → `201 {ok,id,name,tokens}`; `id`
+  is the slug of `name` with `-2`, `-3`… dedup suffixes.
+- `PATCH /themes/:id {name?, tokens?}` → `{ok,id,name,tokens}`; `404
+  {"error":"unknown_theme"}` when absent.
+- `DELETE /themes/:id` → `{ok,id,theme,reset}`; deleting the active custom
+  theme resets `settings.theme` to `phonebox` (`reset:true`).
+- `PUT /settings/theme {theme}` accepts a builtin id or `custom:<id>` (unknown
+  custom → `404 {"error":"unknown_theme"}`; unknown builtin → 400).
+
+### `GET /dashboard.yaml` / `PUT /dashboard.yaml`
+
+- `GET` (device auth) → `text/yaml; charset=utf-8`:
+
+```yaml
+theme: neumorphism
+pages:
+  - name: Home
+    icon: ⌂
+    widgets:
+      - id: processes
+        type: processes
+        title: Processes
+        icon: ◈            # config.icon, hoisted for editing
+        color: "#FF4D8F"   # config.color, hoisted for editing
+        size: {w: 4, h: 2}
+        config: {}
+```
+
+- `PUT` (can_enroll, body `text/yaml`) applies the document atomically in one
+  SQLite transaction. Optional top-level `themes:` map `{<slug>: {name,
+  ...tokens}}` creates/updates custom themes; `theme:` (builtin or
+  `custom:<slug>`) sets the active theme; `pages:` is the full page list
+  (non-empty). Pages are upserted by name; widgets are matched by `id` when
+  given, else by `(page, type, title)`. Anything not listed is DELETED
+  (widgets first, then pages) — the YAML is the full document.
+- Widget `type` must be in `WIDGET_TYPES`; `size` is `{w,h}` (legacy string
+  accepted); `icon`/`color`/`config` validated as on POST/PATCH. Any validation
+  failure (bad YAML, unknown type/theme, bad size, invalid tokens) → `400
+  {error, path?}` with NO changes applied.
+- `200` → `{ok:true, theme, pages, widgets}`.
+
+### Studio routes
+
+- `GET /studio` → `studio/index.html`; `GET /studio/*` → static files from
+  `studio/` (no auth — the page carries no data; traversal outside the dir is
+  rejected). `GET /studio/vendor/js-yaml.min.js` → `node_modules/js-yaml/dist/js-yaml.min.js`.
+- `POST /studio/session` (device auth) → `{token, url:
+  "https://mind.kranium.me/studio#t=<token>", expires_at}`; `token` is 32 hex,
+  TTL 2 h, kept in memory (a hub restart invalidates open Studio tabs).
+- Any request with `x-studio-token: <valid token>` is authenticated as the
+  device that minted it (`authPath: studio_token`) and obeys the same
+  `can_enroll` rules. An invalid/expired token → `403 {"error":"invalid or
+  expired studio token"}`.
+- `GET /studio/session` (device auth, typically via the studio token) →
+  `{device, can_enroll, expires_at}` (`expires_at` null for cert auth).
+
+### Android (v0.25.0, versionCode 28)
+
+- Panel grid is 4 columns: span = `w`, card height = `h*112dp + 16dp`;
+  renderers read `h` (Processes shows 2/4/6 procs and the CPU sparkline only at
+  h≥2).
+- `ThemePalette` is built from the hub token objects: `glowA/glowB` drive the
+  backdrop blobs, `blur` the RenderEffect, `radius` the card shape, `cardTint`
+  the card fill, `glass` the highlight and `shadow` soft|none|neumorph.
+  Settings → Appearance lists the four built-ins plus custom themes from
+  `GET /themes`; `settings.theme` may be `custom:<id>`.
+- Settings → **Open Studio** mints a session with `POST /studio/session` and
+  opens the URL via an `ACTION_VIEW` intent.
+- Edit mode: the widget sheet has W/H steppers (1..4 / 1..3); the editor grid
+  flows 4-column rows by span and saves `w`/`h` through the layout endpoint.

@@ -10,6 +10,7 @@
   "dependencies": {
     "better-sqlite3": "^12",
     "fastify": "^4",
+    "js-yaml": "^4.3.3",
     "ws": "^8"
   }
 }

@@ -325,6 +325,9 @@ object Widgets {
         val position: Int,
         val size: String,
         val enabled: Boolean,
+        // Task 3.12 (v0.25.0): 4-col grid span + height units (w 1..4, h 1..3).
+        val w: Int = 2,
+        val h: Int = 1,
     )
 
     private fun call(ctx: Context, req: Request): String {
@@ -342,6 +345,9 @@ object Widgets {
     private fun parseWidget(o: JSONObject): Widget? {
         val id = o.optString("id")
         if (id.isEmpty()) return null
+        val size = o.optString("size", "md")
+        val dw = when (size) { "wide" -> 4; "sm" -> 1; else -> 2 }
+        val dh = if (size == "wide") 2 else 1
         return Widget(
             id = id,
             type = o.optString("type"),
@@ -349,8 +355,10 @@ object Widgets {
             config = o.optJSONObject("config") ?: JSONObject(),
             page = o.optInt("page", 0),
             position = o.optInt("position", 0),
-            size = o.optString("size", "md"),
+            size = size,
             enabled = o.optBoolean("enabled", true),
+            w = o.optInt("w", dw).coerceIn(1, 4),
+            h = o.optInt("h", dh).coerceIn(1, 3),
         )
     }
 
@@ -449,16 +457,17 @@ object Widgets {
     }
 
     /** Task 3.10 (v0.23.0): POST /widgets with size + config, returning the
-     *  new widget id. Pair(id, error) — exactly one is non-null. */
+     *  new widget id. Pair(id, error) — exactly one is non-null.
+     *  v0.25.0: w/h are the truth (4-col grid). */
     fun createEx(
         ctx: Context, type: String, title: String?, page: Int = 0,
-        size: String? = null, config: JSONObject? = null,
+        w: Int = 2, h: Int = 1, config: JSONObject? = null,
     ): Pair<String?, String?> = try {
         val cfg = ConfigStore.load(ctx)
         val body = JSONObject().put("type", type)
         if (!title.isNullOrBlank()) body.put("title", title)
         body.put("page", page)
-        if (size != null) body.put("size", size)
+        body.put("w", w).put("h", h)
         if (config != null) body.put("config", config)
         val out = call(
             ctx,
@@ -630,5 +639,43 @@ object Dash {
         null
     } catch (e: Exception) {
         e.message
+    }
+
+    /** Task 3.12 (v0.25.0): GET /themes → built-in + custom palettes as
+     *  ThemePalette objects built from the hub's token schema. Custom ids are
+     *  "custom:<slug>". Null on failure. */
+    fun themes(ctx: Context): List<me.kranium.mastermind.ui.ThemePalette>? = try {
+        val cfg = ConfigStore.load(ctx)
+        val body = call(ctx, Request.Builder().url(cfg.httpBase() + "/themes").get().build())
+        val o = JSONObject(body)
+        val out = ArrayList<me.kranium.mastermind.ui.ThemePalette>()
+        for (key in listOf("builtins", "custom")) {
+            val arr = o.optJSONArray(key) ?: continue
+            for (i in 0 until arr.length()) {
+                val t = arr.getJSONObject(i)
+                val id = t.optString("id")
+                val tokens = me.kranium.mastermind.ui.ThemeTokens.parse(t.optJSONObject("tokens")) ?: continue
+                val pid = if (key == "custom") "custom:$id" else id
+                out.add(tokens.toPalette(pid, t.optString("name", id), if (key == "custom") "Custom" else ""))
+            }
+        }
+        out
+    } catch (_: Exception) {
+        null
+    }
+
+    /** POST /studio/session → Pair(url, error). Opens the browser Studio. */
+    fun studioSession(ctx: Context): Pair<String?, String?> = try {
+        val cfg = ConfigStore.load(ctx)
+        val body = call(
+            ctx,
+            Request.Builder().url(cfg.httpBase() + "/studio/session")
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build()
+        )
+        val url = JSONObject(body).optString("url").takeIf { it.isNotBlank() }
+        url to (if (url == null) "hub returned no studio url" else null)
+    } catch (e: Exception) {
+        null to (e.message ?: "studio unavailable")
     }
 }

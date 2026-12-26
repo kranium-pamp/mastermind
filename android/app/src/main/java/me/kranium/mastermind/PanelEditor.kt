@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -76,6 +77,9 @@ private data class DraftWidget(
     val size: String,
     val enabled: Boolean,
     val isNew: Boolean = false,
+    // Task 3.12 (v0.25.0): 4-col grid span + height units (w 1..4, h 1..3).
+    val w: Int = 2,
+    val h: Int = 1,
 )
 
 private data class DraftSnap(
@@ -95,10 +99,11 @@ private fun draftHex(s: String?): Color? {
     return Color(0xFF000000L or v)
 }
 
-private fun nextSize(s: String) = when (s) {
-    "sm" -> "md"
-    "md" -> "wide"
-    else -> "sm"
+// Legacy size → (w,h) for catalog defaults; the editor then steps w/h freely.
+private fun sizeWH(s: String): Pair<Int, Int> = when (s) {
+    "sm" -> 1 to 1
+    "wide" -> 4 to 2
+    else -> 2 to 1
 }
 
 @Composable
@@ -131,7 +136,7 @@ fun PanelEditOverlay(
                     DraftWidget(
                         key = it.id, id = it.id, type = it.type, title = it.title,
                         config = JSONObject(it.config.toString()), page = it.page,
-                        size = it.size, enabled = it.enabled
+                        size = it.size, enabled = it.enabled, w = it.w, h = it.h
                     )
                 )
             }
@@ -222,7 +227,7 @@ fun PanelEditOverlay(
                         list.filter { it.page == p.id }.forEachIndexed { i, w ->
                             arr.put(
                                 JSONObject().put("id", w.id).put("page", w.page)
-                                    .put("position", i).put("size", w.size)
+                                    .put("position", i).put("w", w.w).put("h", w.h)
                                     .put("config", w.config)
                             )
                         }
@@ -248,7 +253,7 @@ fun PanelEditOverlay(
                     val w = work[i]
                     if (!w.isNew) continue
                     val (id, e) = Widgets.createEx(
-                        ctx, w.type, w.title, w.page, w.size, w.config
+                        ctx, w.type, w.title, w.page, w.w, w.h, w.config
                     )
                     if (id == null) throw Exception(e ?: "could not create ${w.title}")
                     work[i] = w.copy(key = id, id = id, isNew = false)
@@ -346,19 +351,20 @@ fun PanelEditOverlay(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 val list = pageWidgets()
-                // group into rows: wide spans both columns; sm/md pair up.
+                // v0.25.0: group into 4-col rows by span — widgets flow left to
+                // right; a widget whose w would overflow wraps to the next row.
                 val rows = ArrayList<List<DraftWidget>>()
-                var i = 0
-                while (i < list.size) {
-                    val w = list[i]
-                    if (w.size == "wide") {
-                        rows.add(listOf(w)); i += 1
-                    } else if (i + 1 < list.size && list[i + 1].size != "wide") {
-                        rows.add(listOf(w, list[i + 1])); i += 2
-                    } else {
-                        rows.add(listOf(w)); i += 1
+                var curRow = ArrayList<DraftWidget>()
+                var curSpan = 0
+                for (w in list) {
+                    val span = w.w.coerceIn(1, 4)
+                    if (curRow.isNotEmpty() && curSpan + span > 4) {
+                        rows.add(curRow); curRow = ArrayList(); curSpan = 0
                     }
+                    curRow.add(w); curSpan += span
+                    if (curSpan >= 4) { rows.add(curRow); curRow = ArrayList(); curSpan = 0 }
                 }
+                if (curRow.isNotEmpty()) rows.add(curRow)
                 for (row in rows) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -367,11 +373,10 @@ fun PanelEditOverlay(
                         for (w in row) {
                             val tint = draftHex(w.config.optString("color")) ?: Pb.Pink
                             val dragging = dragKey == w.key
-                            val mod = if (row.size == 1) Modifier.fillMaxWidth()
-                            else Modifier.weight(1f)
+                            val mod = Modifier.weight(w.w.coerceIn(1, 4).toFloat())
                             GlassCard(
                                 modifier = mod
-                                    .heightIn(min = 96.dp)
+                                    .height((w.h * 72 + 40).dp)
                                     .graphicsLayer {
                                         translationY = if (dragging) dragOffset else 0f
                                         scaleX = if (dragging) 1.03f else 1f
@@ -453,14 +458,12 @@ fun PanelEditOverlay(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    // size cycle sm → md → wide
+                                    // v0.25.0: show the span; w/h steppers live in
+                                    // the widget sheet (tap the card).
                                     KraniumChip(
-                                        text = w.size.uppercase(),
-                                        selected = w.size == "wide",
-                                        onClick = {
-                                            pushHistory()
-                                            replaceWidget(w.copy(size = nextSize(w.size)))
-                                        }
+                                        text = "${w.w}×${w.h}",
+                                        selected = w.w >= 4,
+                                        onClick = { sheetKey = w.key }
                                     )
                                 }
                             }
@@ -528,6 +531,8 @@ fun PanelEditOverlay(
         var color by remember(sheetWidget.key) {
             mutableStateOf(sheetWidget.config.optString("color").takeIf { it.isNotBlank() })
         }
+        var ww by remember(sheetWidget.key) { mutableStateOf(sheetWidget.w) }
+        var hh by remember(sheetWidget.key) { mutableStateOf(sheetWidget.h) }
         KraniumDialog(
             onDismiss = { sheetKey = null },
             title = "Edit widget",
@@ -555,7 +560,9 @@ fun PanelEditOverlay(
                         replaceWidget(
                             sheetWidget.copy(
                                 title = title.trim().ifBlank { sheetWidget.title },
-                                config = cfg
+                                config = cfg,
+                                w = ww.coerceIn(1, 4),
+                                h = hh.coerceIn(1, 3)
                             )
                         )
                         sheetKey = null
@@ -595,6 +602,43 @@ fun PanelEditOverlay(
                             .clickable { color = hex }
                     )
                 }
+            }
+            // v0.25.0: size steppers — w 1..4 columns of the 4-col grid, h 1..3.
+            Text("SIZE", color = Pb.Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("W", color = Pb.Muted, fontSize = 11.sp)
+                KraniumIconButton(
+                    glyph = "−",
+                    onClick = { if (ww > 1) ww -= 1 },
+                    tint = if (ww > 1) Pb.Text else Pb.Muted,
+                    size = 32.dp
+                )
+                Text("$ww", color = Pb.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                KraniumIconButton(
+                    glyph = "＋",
+                    onClick = { if (ww < 4) ww += 1 },
+                    tint = if (ww < 4) Pb.Text else Pb.Muted,
+                    size = 32.dp
+                )
+                Box(Modifier.width(6.dp))
+                Text("H", color = Pb.Muted, fontSize = 11.sp)
+                KraniumIconButton(
+                    glyph = "−",
+                    onClick = { if (hh > 1) hh -= 1 },
+                    tint = if (hh > 1) Pb.Text else Pb.Muted,
+                    size = 32.dp
+                )
+                Text("$hh", color = Pb.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                KraniumIconButton(
+                    glyph = "＋",
+                    onClick = { if (hh < 3) hh += 1 },
+                    tint = if (hh < 3) Pb.Text else Pb.Muted,
+                    size = 32.dp
+                )
             }
         }
     }
@@ -659,12 +703,13 @@ fun PanelEditOverlay(
                             onClick = {
                                 pushHistory()
                                 val key = "new-${newSeq++}"
+                                val (dw, dh) = sizeWH(t.size)
                                 draftWidgets.add(
                                     DraftWidget(
                                         key = key, id = "", type = t.type, title = t.name,
                                         config = JSONObject(t.defaultConfig.toString()),
                                         page = curPageId, size = t.size, enabled = true,
-                                        isNew = true
+                                        isNew = true, w = dw, h = dh
                                     )
                                 )
                                 showCatalog = false

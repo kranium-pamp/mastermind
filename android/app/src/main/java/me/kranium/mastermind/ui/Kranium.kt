@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -98,49 +99,110 @@ data class ThemePalette(
     val gradientBottom: Color? = null,
     val glass: Boolean = false,
     val neo: Boolean = false,
+    // Task 3.12 (v0.25.0): full token model from the hub (GET /themes).
+    val glowA: Color = accent,
+    val glowB: Color = net,
+    val cardTint: Int = 6,
+    val blur: Int = 70,
+    val radius: Int = 24,
+    val glassAmt: Int = 65,
+    val shadow: String = if (neo) "neumorph" else "soft",
 )
 
+/** The hub's token schema (GET /themes). Every colour is #rrggbb; ints are
+ *  cardTint 0..100, blur 0..80, radius 4..32, glass 0..100; shadow is
+ *  soft|none|neumorph. A ThemePalette is built from these — built-ins and
+ *  custom themes go through the same path. */
+data class ThemeTokens(
+    val bg: String, val glowA: String, val glowB: String, val card: String,
+    val cardTint: Int, val border: String, val text: String, val muted: String,
+    val accent: String, val cpu: String, val ram: String, val net: String,
+    val disk: String, val blur: Int, val radius: Int, val glass: Int, val shadow: String,
+) {
+    fun toPalette(id: String, name: String, blurb: String): ThemePalette {
+        val bgC = tokenHex(bg)
+        val light = (0.299f * bgC.red + 0.587f * bgC.green + 0.114f * bgC.blue) > 0.6f
+        val neo = shadow == "neumorph"
+        return ThemePalette(
+            id = id, name = name, blurb = blurb,
+            bg = bgC, card = tokenHex(card), border = tokenHex(border), track = tokenHex(card),
+            text = tokenHex(text), muted = tokenHex(muted), accent = tokenHex(accent),
+            cpu = tokenHex(cpu), ram = tokenHex(ram), net = tokenHex(net), disk = tokenHex(disk),
+            green = if (light) Color(0xFF16A34A) else Color(0xFF6EE7A0),
+            amber = if (light) Color(0xFFB45309) else Color(0xFFFFB454),
+            isLight = light,
+            onAccent = Color(0xFFFFFFFF),
+            glass = !neo && glass > 0, neo = neo,
+            glowA = tokenHex(glowA), glowB = tokenHex(glowB),
+            cardTint = cardTint.coerceIn(0, 100), blur = blur.coerceIn(0, 80),
+            radius = radius.coerceIn(4, 32), glassAmt = glass.coerceIn(0, 100),
+            shadow = shadow,
+        )
+    }
+
+    companion object {
+        fun parse(o: org.json.JSONObject?): ThemeTokens? {
+            if (o == null) return null
+            return try {
+                ThemeTokens(
+                    bg = o.getString("bg"), glowA = o.getString("glowA"),
+                    glowB = o.getString("glowB"), card = o.getString("card"),
+                    cardTint = o.getInt("cardTint"), border = o.getString("border"),
+                    text = o.getString("text"), muted = o.getString("muted"),
+                    accent = o.getString("accent"), cpu = o.getString("cpu"),
+                    ram = o.getString("ram"), net = o.getString("net"),
+                    disk = o.getString("disk"), blur = o.getInt("blur"),
+                    radius = o.getInt("radius"), glass = o.getInt("glass"),
+                    shadow = o.getString("shadow"),
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}
+
+private fun tokenHex(s: String): Color = try {
+    Color(0xFF000000L or s.removePrefix("#").toLong(16))
+} catch (_: Exception) {
+    Color(0xFF0B100E)
+}
+
 object ThemePalettes {
+    private fun pal(id: String, name: String, blurb: String, t: ThemeTokens) =
+        t.toPalette(id, name, blurb)
+
     // PhoneBox — near-black green-tinted bg, hot pink accent, glass cards.
-    val phonebox = ThemePalette(
-        id = "phonebox", name = "PhoneBox", blurb = "Near-black, hot pink",
-        bg = Color(0xFF0B100E), card = Color(0xFF161C19), border = Color(0xFF232B26),
-        track = Color(0xFF1F2723), text = Color(0xFFFFFFFF), muted = Color(0xFF8B938F),
-        accent = Color(0xFFFF4D8F), cpu = Color(0xFFFF4D8F), ram = Color(0xFFB79CFF),
-        net = Color(0xFF3DD6C6), disk = Color(0xFFA9C7FF),
-        green = Color(0xFF6EE7A0), amber = Color(0xFFFFB454), glass = true,
-    )
+    val phonebox = pal("phonebox", "PhoneBox", "Near-black, hot pink", ThemeTokens(
+        "#0B100E", "#FF4D8F", "#3DD6C6", "#161C19", 6, "#232B26", "#FFFFFF", "#8B938F",
+        "#FF4D8F", "#FF4D8F", "#B79CFF", "#3DD6C6", "#A9C7FF", 70, 24, 65, "soft",
+    ))
     // AMOLED — pure black, true-black cards, same pink accent, glass cards.
-    val amoled = ThemePalette(
-        id = "amoled", name = "AMOLED", blurb = "True black, battery saver",
-        bg = Color(0xFF000000), card = Color(0xFF0A0A0A), border = Color(0xFF1E1E1E),
-        track = Color(0xFF151515), text = Color(0xFFFFFFFF), muted = Color(0xFF9A9AA0),
-        accent = Color(0xFFFF4D8F), cpu = Color(0xFFFF4D8F), ram = Color(0xFFB79CFF),
-        net = Color(0xFF3DD6C6), disk = Color(0xFFA9C7FF),
-        green = Color(0xFF6EE7A0), amber = Color(0xFFFFB454), glass = true,
-    )
-    // Neumorphism — light soft-surface theme: same-colour cards lifted by soft
-    // dual shadows (dark below, white highlight border), blue accent.
-    val neumorphism = ThemePalette(
-        id = "neumorphism", name = "Neumorphism", blurb = "Soft light, blue accent",
-        bg = Color(0xFFE6E9EF), card = Color(0xFFE6E9EF), border = Color(0xFFFFFFFF),
-        track = Color(0xFFD5DAE3), text = Color(0xFF2A2F36), muted = Color(0xFF5F6673),
-        accent = Color(0xFF3B82F6), cpu = Color(0xFF3B82F6), ram = Color(0xFF7C3AED),
-        net = Color(0xFF0D9488), disk = Color(0xFF2563EB),
-        green = Color(0xFF16A34A), amber = Color(0xFFB45309),
-        isLight = true, onAccent = Color(0xFFFFFFFF), neo = true,
-    )
-    // Depth — deep navy vertical gradient with translucent glass cards.
-    val depth = ThemePalette(
-        id = "depth", name = "Depth", blurb = "Navy gradient, glass cards",
-        bg = Color(0xFF0A1224), card = Color(0x14FFFFFF), border = Color(0x24FFFFFF),
-        track = Color(0x1FFFFFFF), text = Color(0xFFF8FAFC), muted = Color(0xFF94A3B8),
-        accent = Color(0xFF22D3EE), cpu = Color(0xFF22D3EE), ram = Color(0xFFA78BFA),
-        net = Color(0xFF34D399), disk = Color(0xFF60A5FA),
-        green = Color(0xFF34D399), amber = Color(0xFFFBBF24),
-        gradientTop = Color(0xFF0A1224), gradientBottom = Color(0xFF0F1B33), glass = true,
-    )
-    val all = listOf(phonebox, amoled, neumorphism, depth)
+    val amoled = pal("amoled", "AMOLED", "True black, battery saver", ThemeTokens(
+        "#000000", "#FF4D8F", "#3DD6C6", "#0A0A0A", 4, "#1E1E1E", "#FFFFFF", "#9A9AA0",
+        "#FF4D8F", "#FF4D8F", "#B79CFF", "#3DD6C6", "#A9C7FF", 60, 24, 60, "soft",
+    ))
+    // Neumorphism — light soft-surface theme, blue accent, neumorph shadows.
+    val neumorphism = pal("neumorphism", "Neumorphism", "Soft light, blue accent", ThemeTokens(
+        "#E6E9EF", "#3B82F6", "#7C3AED", "#E6E9EF", 100, "#FFFFFF", "#2A2F36", "#5F6673",
+        "#3B82F6", "#3B82F6", "#7C3AED", "#0D9488", "#2563EB", 0, 24, 0, "neumorph",
+    ))
+    // Depth — deep navy, cyan accent, glass cards.
+    val depth = pal("depth", "Depth", "Navy, glass cards", ThemeTokens(
+        "#0A1224", "#22D3EE", "#A78BFA", "#0F1B33", 12, "#2A3A5C", "#F8FAFC", "#94A3B8",
+        "#22D3EE", "#22D3EE", "#A78BFA", "#34D399", "#60A5FA", 70, 24, 70, "soft",
+    ))
+    val builtins = listOf(phonebox, amoled, neumorphism, depth)
+
+    // Custom themes from GET /themes (ids are "custom:<slug>"). Snapshot state
+    // so byId()/all read in composition recompose when the list loads.
+    private val customState = mutableStateListOf<ThemePalette>()
+    val custom: List<ThemePalette> get() = customState
+    val all: List<ThemePalette> get() = builtins + customState
+    fun setCustom(list: List<ThemePalette>) {
+        customState.clear()
+        customState.addAll(list)
+    }
     fun byId(id: String?): ThemePalette = all.firstOrNull { it.id == id } ?: phonebox
 }
 
@@ -177,7 +239,6 @@ object Pb {
 @Composable
 fun BlurredBackdrop(
     modifier: Modifier = Modifier,
-    strength: Dp = 70.dp,
     blobAlpha: Float = 1f,
 ) {
     val pal = Pb.Palette
@@ -186,6 +247,7 @@ fun BlurredBackdrop(
         return
     }
     val api31 = Build.VERSION.SDK_INT >= 31
+    val strength = pal.blur.coerceIn(0, 80).dp
     // Third hue: ram (lavender) reads as a distinct warm/cool counterpoint in
     // every dark palette; depth's ram is violet, phonebox's is lavender.
     val third = pal.ram
@@ -194,7 +256,7 @@ fun BlurredBackdrop(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (api31) Modifier.blur(strength, BlurredEdgeTreatment.Rectangle)
+                    if (api31 && pal.blur > 0) Modifier.blur(strength, BlurredEdgeTreatment.Rectangle)
                     else Modifier
                 )
         ) {
@@ -220,15 +282,15 @@ fun BlurredBackdrop(
                     center = Offset(cx, cy)
                 )
             }
-            blob(pal.accent, 0.30f, w * 0.88f, h * 0.08f, w * 0.95f)
-            blob(pal.net, 0.26f, w * 0.05f, h * 0.42f, w * 1.05f)
+            blob(pal.glowA, 0.30f, w * 0.88f, h * 0.08f, w * 0.95f)
+            blob(pal.glowB, 0.26f, w * 0.05f, h * 0.42f, w * 1.05f)
             blob(third, 0.24f, w * 0.62f, h * 0.95f, w * 1.0f)
-            if (!api31) {
+            if (!api31 || pal.blur == 0) {
                 // Wide-stop fallback: the same blobs again with softer,
                 // multi-stop edges so the missing RenderEffect is invisible
                 // as a hard gradient edge.
-                blob(pal.accent, 0.14f, w * 0.88f, h * 0.08f, w * 1.25f)
-                blob(pal.net, 0.12f, w * 0.05f, h * 0.42f, w * 1.35f)
+                blob(pal.glowA, 0.14f, w * 0.88f, h * 0.08f, w * 1.25f)
+                blob(pal.glowB, 0.12f, w * 0.05f, h * 0.42f, w * 1.35f)
                 blob(third, 0.10f, w * 0.62f, h * 0.95f, w * 1.3f)
             }
         }
@@ -274,7 +336,7 @@ fun GlassCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val pal = Pb.Palette
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(pal.radius.dp)
     val interaction = remember { MutableInteractionSource() }
     val pressed by if (onClick != null) {
         interaction.collectIsPressedAsState()
@@ -285,30 +347,37 @@ fun GlassCard(
     val borderColor = when {
         pal.neo && pressed -> Color(0xFFFFFFFF)
         pal.neo -> Color(0xCCFFFFFF)
-        pressed -> accent?.copy(alpha = 0.55f) ?: Color.White.copy(alpha = 0.28f)
-        else -> Color.White.copy(alpha = 0.12f)
+        pressed -> accent?.copy(alpha = 0.55f) ?: pal.border.copy(alpha = 0.9f)
+        else -> pal.border
     }
+    // v0.25.0: cardTint is how much of the token `card` colour is laid over
+    // the backdrop (100 = solid neumorph card, 6 = faint glass tint).
+    val tint = (pal.cardTint / 100f).coerceIn(0f, 1f)
     val bgBrush = if (pal.neo) {
         Brush.verticalGradient(listOf(pal.card, pal.card))
     } else {
-        // Deep-blur frosted look: the backdrop is already blurred, so a thin
-        // white gradient over it reads as glass with the blobs bleeding through.
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.075f), Color.White.copy(alpha = 0.035f)))
+        Brush.verticalGradient(listOf(
+            pal.card.copy(alpha = tint),
+            pal.card.copy(alpha = tint * 0.6f)
+        ))
+    }
+    val shadowMod = when (pal.shadow) {
+        "neumorph" -> Modifier.shadow(
+            10.dp, shape, clip = false,
+            ambientColor = Color(0x40202A3A), spotColor = Color(0x55202A3A)
+        )
+        "none" -> Modifier
+        else -> Modifier.shadow(
+            10.dp, shape, clip = false,
+            ambientColor = Color.Black.copy(alpha = 0.35f),
+            spotColor = Color.Black.copy(alpha = 0.35f)
+        )
     }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .then(
-                if (pal.neo) Modifier.shadow(
-                    10.dp, shape, clip = false,
-                    ambientColor = Color(0x40202A3A), spotColor = Color(0x55202A3A)
-                ) else Modifier.shadow(
-                    10.dp, shape, clip = false,
-                    ambientColor = Color.Black.copy(alpha = 0.35f),
-                    spotColor = Color.Black.copy(alpha = 0.35f)
-                )
-            )
+            .then(shadowMod)
             .clip(shape)
             .background(bgBrush)
             .then(

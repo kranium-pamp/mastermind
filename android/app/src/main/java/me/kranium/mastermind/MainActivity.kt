@@ -971,6 +971,8 @@ fun ConfigScreen(
         Thread {
             Dash.theme(ctx)?.let { t -> if (t != themeId) onThemeId(t) }
             Dash.templates(ctx)?.let { templates = it }
+            // v0.25.0: custom themes from GET /themes (built-ins are local).
+            Dash.themes(ctx)?.let { all -> ThemePalettes.setCustom(all.filter { it.id.startsWith("custom:") }) }
         }.start()
     }
 
@@ -2081,7 +2083,7 @@ private fun PanelPage(
             modifier = Modifier.fillMaxSize()
         ) {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = GridCells.Fixed(4),
                 modifier = Modifier.fillMaxSize().then(
                     if (canEnroll) Modifier.onLongPressGrid(onEditPanel) else Modifier
                 ),
@@ -2135,7 +2137,7 @@ private fun PanelPage(
                     else -> items(
                         items = mine,
                         key = { it.id },
-                        span = { w -> GridItemSpan(if (w.size == "wide") maxLineSpan else 1) }
+                        span = { w -> GridItemSpan(w.w.coerceIn(1, 4)) }
                     ) { w ->
                         WidgetBody(
                             w = w,
@@ -2314,8 +2316,10 @@ private fun WidgetCard(
     // v0.23.0: every panel card is a Kranium GlassCard — frosted gradient,
     // hairline border, top highlight and an accent corner glow (the widget's
     // config.color). Neumorphism swaps to the soft-shadow variant.
+    // v0.25.0: height = h * 112dp (+16 for the card's own padding rhythm) —
+    // the 4-col grid's vertical unit. Renderers read w.h to show more content.
     GlassCard(
-        modifier = Modifier.heightIn(min = 104.dp),
+        modifier = Modifier.height((w.h * 112 + 16).dp),
         accent = accent,
         onClick = onClick
     ) {
@@ -2894,8 +2898,9 @@ private fun WidgetBody(
                         SegmentedToggle("CPU", "RAM", !sortMem) { left -> sortMem = !left }
                     }
                     // v0.22.0: total-CPU sparkline from the hub's 30-sample ring.
+                    // v0.25.0: only when the card is at least 2 units tall.
                     val cpuHist = jsonFloats(o.optJSONObject("history")?.optJSONArray("cpu"))
-                    if (cpuHist.size >= 2) {
+                    if (cpuHist.size >= 2 && w.h >= 2) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 "TOTAL CPU · LAST 2.5 MIN",
@@ -2912,7 +2917,10 @@ private fun WidgetBody(
                     else list.sortedByDescending { it.optDouble("cpu", 0.0) }
                     val maxCpu = (list.maxOfOrNull { it.optDouble("cpu", 0.0) } ?: 1.0).coerceAtLeast(0.01)
                     val maxMem = (list.maxOfOrNull { it.optDouble("mem_mb", 0.0) } ?: 1.0).coerceAtLeast(0.01)
-                    for (pair in sorted.chunked(2)) {
+                    // v0.25.0: rows scale with the widget height (h=1 → 2 procs,
+                    // h=2 → 4, h=3 → 6) so a taller Processes card shows more.
+                    val maxRows = w.h.coerceIn(1, 3)
+                    for (pair in sorted.chunked(2).take(maxRows)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -4328,77 +4336,119 @@ private fun SettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    for (p in ThemePalettes.all) {
-                        val sel = p.id == themeId
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .border(
-                                    2.dp,
-                                    if (sel) p.accent else Color.Transparent,
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .clickable { onThemeId(p.id) }
-                                .padding(4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                // v0.25.0: built-ins + custom themes (GET /themes), three per row.
+                val allThemes = ThemePalettes.all
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (chunk in allThemes.chunked(3)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // Mini preview: bg + glass card chip + accent dot.
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (p.gradientTop != null) Brush.verticalGradient(
-                                            listOf(p.gradientTop, p.gradientBottom ?: p.bg)
-                                        ) else Brush.linearGradient(listOf(p.bg, p.bg))
-                                    )
-                                    .border(1.dp, p.border, RoundedCornerShape(10.dp))
-                                    .padding(6.dp)
-                            ) {
-                                Box(
+                            for (p in chunk) {
+                                val sel = p.id == themeId
+                                Column(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(18.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(
-                                            if (p.neo) Brush.verticalGradient(listOf(p.card, p.card))
-                                            else Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = 0.065f),
-                                                    Color.White.copy(alpha = 0.03f)
-                                                )
-                                            )
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(
+                                            2.dp,
+                                            if (sel) p.accent else Color.Transparent,
+                                            RoundedCornerShape(14.dp)
                                         )
-                                        .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(6.dp))
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(p.accent)
-                                )
+                                        .clickable { onThemeId(p.id) }
+                                        .padding(4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    // Mini preview: bg + card chip + accent dot.
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(54.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (p.gradientTop != null) Brush.verticalGradient(
+                                                    listOf(p.gradientTop, p.gradientBottom ?: p.bg)
+                                                ) else Brush.linearGradient(listOf(p.bg, p.bg))
+                                            )
+                                            .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                                            .padding(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(18.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(
+                                                    if (p.neo) Brush.verticalGradient(listOf(p.card, p.card))
+                                                    else Brush.verticalGradient(
+                                                        listOf(
+                                                            p.card.copy(alpha = (p.cardTint / 100f).coerceIn(0f, 1f)),
+                                                            p.card.copy(alpha = (p.cardTint / 160f).coerceIn(0f, 1f))
+                                                        )
+                                                    )
+                                                )
+                                                .border(1.dp, p.border, RoundedCornerShape(6.dp))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(p.accent)
+                                        )
+                                    }
+                                    Text(
+                                        p.name,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (sel) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                            Text(
-                                p.name,
-                                fontSize = 10.sp,
-                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                                color = if (sel) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            repeat(3 - chunk.size) { Box(Modifier.weight(1f)) }
                         }
                     }
                 }
                 themeMsg?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                // v0.25.0: Open Studio — mint a 2h studio session over mTLS and
+                // open the browser designer (the page carries the token in #t=).
+                var studioMsg by remember { mutableStateOf<String?>(null) }
+                KraniumButton(
+                    text = "Open Studio",
+                    leading = "◈",
+                    onClick = {
+                        studioMsg = null
+                        Thread {
+                            val (url, err) = Dash.studioSession(ctx)
+                            if (url != null) {
+                                try {
+                                    ctx.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                } catch (e: Exception) {
+                                    studioMsg = e.message ?: "could not open browser"
+                                }
+                            } else {
+                                studioMsg = err ?: "studio unavailable"
+                            }
+                        }.start()
+                    },
+                    kind = KraniumButtonKind.OUTLINE
+                )
+                studioMsg?.let {
                     Text(
                         it,
                         style = MaterialTheme.typography.bodySmall,

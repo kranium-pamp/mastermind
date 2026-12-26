@@ -13,6 +13,7 @@ import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync,
          statfsSync, chmodSync } from 'node:fs';
 import os from 'node:os';
 import zlib from 'node:zlib';
+import yaml from 'js-yaml';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -277,6 +278,47 @@ const WIDGET_TYPES = [
 ];
 const WIDGET_TYPE_MAP = new Map(WIDGET_TYPES.map(t => [t.type, t]));
 const WIDGET_SIZES = new Set(['sm', 'md', 'wide']);
+// Task 3.12 (v0.25.0): w/h are the truth (4-col grid, w 1..4, h 1..3). The
+// legacy size strings map to fixed spans; `size` in API/DB stays a derived
+// label so older clients keep rendering.
+const WIDGET_SIZE_WH = { sm: { w: 1, h: 1 }, md: { w: 2, h: 1 }, wide: { w: 4, h: 2 } };
+function sizeFromWH(w, h) {
+  if (w >= 4) return 'wide';
+  if (w === 2 && h === 1) return 'md';
+  if (w === 1 && h === 1) return 'sm';
+  return 'custom';
+}
+// Effective w/h of a stored row: explicit columns win, NULL derives from the
+// legacy size string.
+function widgetDims(r) {
+  const leg = WIDGET_SIZE_WH[r.size] || WIDGET_SIZE_WH.md;
+  const w = Number.isInteger(r.w) ? Math.min(4, Math.max(1, r.w)) : leg.w;
+  const h = Number.isInteger(r.h) ? Math.min(3, Math.max(1, r.h)) : leg.h;
+  return { w, h };
+}
+// Resolve incoming {size?, w?, h?} against a base span. Returns {w,h} or
+// {error:'bad_size', detail}. Legacy `size` is accepted for backwards compat.
+function resolveWidgetSize(b, base) {
+  let w = base.w, h = base.h;
+  if (b.size !== undefined) {
+    const m = WIDGET_SIZE_WH[b.size];
+    if (!m) return { error: 'bad_size', detail: "size must be 'sm', 'md' or 'wide'" };
+    w = m.w; h = m.h;
+  }
+  if (b.w !== undefined) {
+    if (!Number.isInteger(b.w) || b.w < 1 || b.w > 4) {
+      return { error: 'bad_size', detail: 'w must be an integer 1..4' };
+    }
+    w = b.w;
+  }
+  if (b.h !== undefined) {
+    if (!Number.isInteger(b.h) || b.h < 1 || b.h > 3) {
+      return { error: 'bad_size', detail: 'h must be an integer 1..3' };
+    }
+    h = b.h;
+  }
+  return { w, h };
+}
 
 function migrate013() {
   db.exec(`CREATE TABLE IF NOT EXISTS widgets (
@@ -381,6 +423,97 @@ function migrate015() {
 }
 migrate015();
 
+// Task 3.12 (v0.25.0): dashboard config model — w/h sizing + custom themes.
+// The .sql file documents shape; the idempotent pragma checks below are what
+// actually runs at every boot.
+function migrate016() {
+  const cols = new Set(db.pragma('table_info(widgets)').map(c => c.name));
+  if (!cols.has('w')) db.exec('ALTER TABLE widgets ADD COLUMN w INTEGER');
+  if (!cols.has('h')) db.exec('ALTER TABLE widgets ADD COLUMN h INTEGER');
+  db.exec(`CREATE TABLE IF NOT EXISTS themes (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    tokens     TEXT NOT NULL,
+    created_at TEXT NOT NULL)`);
+}
+migrate016();
+
+// --- Task 3.12 (v0.25.0): theme tokens --------------------------------------
+// The four built-in palettes as token objects. The Android client builds its
+// ThemePalette from these (plus custom themes from GET /themes), so the hub is
+// the single source of truth for colour, blur, radius, glass and shadow.
+// Every colour is #rrggbb; ints are cardTint 0..100, blur 0..80 (dp),
+// radius 4..32 (dp), glass 0..100, shadow soft|none|neumorph.
+const THEME_TOKENS = {
+  phonebox: {
+    bg: '#0B100E', glowA: '#FF4D8F', glowB: '#3DD6C6', card: '#161C19',
+    cardTint: 6, border: '#232B26', text: '#FFFFFF', muted: '#8B938F',
+    accent: '#FF4D8F', cpu: '#FF4D8F', ram: '#B79CFF', net: '#3DD6C6',
+    disk: '#A9C7FF', blur: 70, radius: 24, glass: 65, shadow: 'soft',
+  },
+  amoled: {
+    bg: '#000000', glowA: '#FF4D8F', glowB: '#3DD6C6', card: '#0A0A0A',
+    cardTint: 4, border: '#1E1E1E', text: '#FFFFFF', muted: '#9A9AA0',
+    accent: '#FF4D8F', cpu: '#FF4D8F', ram: '#B79CFF', net: '#3DD6C6',
+    disk: '#A9C7FF', blur: 60, radius: 24, glass: 60, shadow: 'soft',
+  },
+  neumorphism: {
+    bg: '#E6E9EF', glowA: '#3B82F6', glowB: '#7C3AED', card: '#E6E9EF',
+    cardTint: 100, border: '#FFFFFF', text: '#2A2F36', muted: '#5F6673',
+    accent: '#3B82F6', cpu: '#3B82F6', ram: '#7C3AED', net: '#0D9488',
+    disk: '#2563EB', blur: 0, radius: 24, glass: 0, shadow: 'neumorph',
+  },
+  depth: {
+    bg: '#0A1224', glowA: '#22D3EE', glowB: '#A78BFA', card: '#0F1B33',
+    cardTint: 12, border: '#2A3A5C', text: '#F8FAFC', muted: '#94A3B8',
+    accent: '#22D3EE', cpu: '#22D3EE', ram: '#A78BFA', net: '#34D399',
+    disk: '#60A5FA', blur: 70, radius: 24, glass: 70, shadow: 'soft',
+  },
+};
+const BUILTIN_THEME_NAMES = {
+  phonebox: 'PhoneBox', amoled: 'AMOLED', neumorphism: 'Neumorphism', depth: 'Depth',
+};
+const THEME_TOKEN_KEYS = ['bg', 'glowA', 'glowB', 'card', 'cardTint', 'border', 'text',
+  'muted', 'accent', 'cpu', 'ram', 'net', 'disk', 'blur', 'radius', 'glass', 'shadow'];
+const THEME_HEX_KEYS = ['bg', 'glowA', 'glowB', 'card', 'border', 'text', 'muted',
+  'accent', 'cpu', 'ram', 'net', 'disk'];
+const THEME_INT_KEYS = { cardTint: [0, 100], blur: [0, 80], radius: [4, 32], glass: [0, 100] };
+const THEME_SHADOWS = new Set(['soft', 'none', 'neumorph']);
+
+// Returns null when the token object is valid, else a human message.
+function themeTokensError(tokens) {
+  if (!isPlainObject(tokens)) return 'tokens must be an object';
+  for (const k of Object.keys(tokens)) {
+    if (!THEME_TOKEN_KEYS.includes(k)) return `unknown token: ${k}`;
+  }
+  for (const k of THEME_TOKEN_KEYS) {
+    if (tokens[k] === undefined) return `missing token: ${k}`;
+  }
+  for (const k of THEME_HEX_KEYS) {
+    if (typeof tokens[k] !== 'string' || !HEX_COLOR.test(tokens[k])) {
+      return `tokens.${k} must be a hex colour like #FF4D8F`;
+    }
+  }
+  for (const [k, [min, max]] of Object.entries(THEME_INT_KEYS)) {
+    if (!Number.isInteger(tokens[k]) || tokens[k] < min || tokens[k] > max) {
+      return `tokens.${k} must be an integer (${min}..${max})`;
+    }
+  }
+  if (typeof tokens.shadow !== 'string' || !THEME_SHADOWS.has(tokens.shadow)) {
+    return "tokens.shadow must be 'soft', 'none' or 'neumorph'";
+  }
+  return null;
+}
+const themeRow = r => {
+  let tokens = {};
+  try { tokens = JSON.parse(r.tokens || '{}'); } catch { tokens = {}; }
+  return { id: r.id, name: r.name, tokens, created_at: r.created_at };
+};
+const listCustomThemes = () => db.prepare('SELECT * FROM themes ORDER BY created_at, id').all().map(themeRow);
+const getCustomTheme = id => db.prepare('SELECT * FROM themes WHERE id = ?').get(id);
+const listBuiltinThemes = () => Object.entries(THEME_TOKENS)
+  .map(([id, tokens]) => ({ id, name: BUILTIN_THEME_NAMES[id] || id, tokens }));
+
 // Folder root for every share (created at boot above; gitignored).
 const SHARES_ROOT = join(ROOT, 'data', 'shares');
 
@@ -470,6 +603,26 @@ function verifyBearer(request) {
   return token.length > 0 && token === process.env.MIND_TOKEN;
 }
 
+// Task 3.12 (v0.25.0): studio sessions. A short-lived (2h) opaque token minted
+// over mTLS (POST /studio/session) for the browser-based Studio: the page has
+// no client cert, so it presents `x-studio-token` and the hub authenticates the
+// request as the device that minted it (same can_enroll rules). In-memory only
+// — a hub restart simply invalidates open Studio tabs.
+const STUDIO_TTL_MS = 2 * 60 * 60 * 1000;
+const studioSessions = new Map(); // token -> { device, expires_at }
+function pruneStudioSessions() {
+  const now = Date.now();
+  for (const [tok, s] of studioSessions) if (s.expires_at <= now) studioSessions.delete(tok);
+}
+function verifyStudioToken(request) {
+  const tok = request.headers['x-studio-token'];
+  if (typeof tok !== 'string' || !/^[0-9a-f]{32}$/.test(tok)) return null;
+  pruneStudioSessions();
+  const s = studioSessions.get(tok);
+  if (!s) return null;
+  return { device: s.device, authPath: 'studio_token', expires_at: s.expires_at };
+}
+
 const deviceAuth = async (request, reply) => {
   const cert = verifyCert(request);
   if (!cert.error) {
@@ -478,7 +631,18 @@ const deviceAuth = async (request, reply) => {
     request.authCn = cert.cn ?? null;
     return;
   }
+  const studio = verifyStudioToken(request);
+  if (studio) {
+    request.device = studio.device;
+    request.authPath = 'studio_token';
+    request.authCn = null;
+    request.studioExpiresAt = studio.expires_at;
+    return;
+  }
   if (verifyBearer(request)) { request.device = '_webhook'; request.authPath = 'bearer'; return; }
+  if (request.headers['x-studio-token']) {
+    return reply.code(403).send({ error: 'invalid or expired studio token' });
+  }
   return reply.code(403).send({ error: cert.error });
 };
 
@@ -2146,9 +2310,10 @@ app.delete('/actions/:id', { preHandler: [deviceAuth, requireEnroller] }, async 
 function widgetRow(r) {
   let config = {};
   try { config = JSON.parse(r.config || '{}'); } catch { config = {}; }
+  const { w, h } = widgetDims(r);
   return {
     id: r.id, type: r.type, title: r.title, config,
-    page: r.page, position: r.position, size: r.size,
+    page: r.page, position: r.position, w, h, size: sizeFromWH(w, h),
     enabled: r.enabled === 1, created_at: r.created_at,
   };
 }
@@ -2408,10 +2573,9 @@ app.post('/widgets', { preHandler: [deviceAuth, requireEnroller] }, async (req, 
   if (!title || title.length > 80) {
     return reply.code(400).send({ error: 'title must be a string (1..80 chars)' });
   }
-  const size = b.size === undefined ? def.size : b.size;
-  if (!WIDGET_SIZES.has(size)) {
-    return reply.code(400).send({ error: "size must be 'sm', 'md' or 'wide'" });
-  }
+  const sz = resolveWidgetSize(b, WIDGET_SIZE_WH[def.size] || WIDGET_SIZE_WH.md);
+  if (sz.error) return reply.code(400).send({ error: sz.error, detail: sz.detail });
+  const size = sizeFromWH(sz.w, sz.h);
   const config = b.config === undefined ? def.default_config : b.config;
   const cfgErr = widgetConfigError(config);
   if (cfgErr) return reply.code(400).send({ error: cfgErr });
@@ -2428,9 +2592,9 @@ app.post('/widgets', { preHandler: [deviceAuth, requireEnroller] }, async (req, 
   const pos = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM widgets WHERE page = ?')
     .get(page).p;
   db.prepare(`INSERT INTO widgets
-    (id, type, title, config, page, position, size, enabled, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`)
-    .run(id, b.type, title, JSON.stringify(config), page, pos, size, nowIso());
+    (id, type, title, config, page, position, size, w, h, enabled, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`)
+    .run(id, b.type, title, JSON.stringify(config), page, pos, size, sz.w, sz.h, nowIso());
   invalidateWidgetData();
   app.log.info({ by: req.device, widget: id, type: b.type }, 'widget created');
   return reply.code(201).send({ ok: true, widget: widgetRow(getWidgetStmt.get(id)) });
@@ -2446,10 +2610,9 @@ app.patch('/widgets/:id', { preHandler: [deviceAuth, requireEnroller] }, async (
   if (!title || title.length > 80) {
     return reply.code(400).send({ error: 'title must be a string (1..80 chars)' });
   }
-  const size = b.size !== undefined ? b.size : row.size;
-  if (!WIDGET_SIZES.has(size)) {
-    return reply.code(400).send({ error: "size must be 'sm', 'md' or 'wide'" });
-  }
+  const sz = resolveWidgetSize(b, widgetDims(row));
+  if (sz.error) return reply.code(400).send({ error: sz.error, detail: sz.detail });
+  const size = sizeFromWH(sz.w, sz.h);
   let configStr = row.config;
   if (b.config !== undefined) {
     const cfgErr = widgetConfigError(b.config);
@@ -2462,8 +2625,8 @@ app.patch('/widgets/:id', { preHandler: [deviceAuth, requireEnroller] }, async (
   }
   const enabled = b.enabled !== undefined
     ? (b.enabled === true ? 1 : 0) : row.enabled;
-  db.prepare('UPDATE widgets SET title = ?, config = ?, size = ?, enabled = ?, page = ? WHERE id = ?')
-    .run(title, configStr, size, enabled, page, req.params.id);
+  db.prepare('UPDATE widgets SET title = ?, config = ?, size = ?, w = ?, h = ?, enabled = ?, page = ? WHERE id = ?')
+    .run(title, configStr, size, sz.w, sz.h, enabled, page, req.params.id);
   invalidateWidgetData();
   app.log.info({ by: req.device, widget: req.params.id }, 'widget updated');
   return { ok: true, widget: widgetRow(getWidgetStmt.get(req.params.id)) };
@@ -2676,17 +2839,16 @@ app.post('/widgets/layout', { preHandler: [deviceAuth, requireEnroller] }, async
     if (!Number.isInteger(position) || position < 0 || position > 9999) {
       return reply.code(400).send({ error: 'widget position must be an integer (0..9999)' });
     }
-    const size = w.size !== undefined ? w.size : row.size;
-    if (!WIDGET_SIZES.has(size)) {
-      return reply.code(400).send({ error: "size must be 'sm', 'md' or 'wide'" });
-    }
+    const sz = resolveWidgetSize(w, widgetDims(row));
+    if (sz.error) return reply.code(400).send({ error: sz.error, detail: sz.detail });
+    const size = sizeFromWH(sz.w, sz.h);
     let configStr = row.config;
     if (w.config !== undefined) {
       const cfgErr = widgetConfigError(w.config);
       if (cfgErr) return reply.code(400).send({ error: cfgErr });
       configStr = JSON.stringify(w.config);
     }
-    widgetPlan.push({ id: w.id, page, position, size, config: configStr });
+    widgetPlan.push({ id: w.id, page, position, size, w: sz.w, h: sz.h, config: configStr });
   }
 
   const result = db.transaction(() => {
@@ -2705,9 +2867,9 @@ app.post('/widgets/layout', { preHandler: [deviceAuth, requireEnroller] }, async
       }
     }
     const updWidget = db.prepare(
-      'UPDATE widgets SET page = ?, position = ?, size = ?, config = ? WHERE id = ?');
+      'UPDATE widgets SET page = ?, position = ?, size = ?, w = ?, h = ?, config = ? WHERE id = ?');
     for (const w of widgetPlan) {
-      updWidget.run(w.page, w.position, w.size, w.config, w.id);
+      updWidget.run(w.page, w.position, w.size, w.w, w.h, w.config, w.id);
     }
     return {
       pages: listPagesStmt.all().map(pageRow),
@@ -2723,7 +2885,13 @@ app.get('/settings/theme', { preHandler: deviceAuth }, async () => ({ theme: get
 
 app.put('/settings/theme', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
   const theme = (req.body || {}).theme;
-  if (typeof theme !== 'string' || !THEME_IDS.has(theme)) {
+  if (typeof theme !== 'string') {
+    return reply.code(400).send({ error: 'theme must be a builtin id or custom:<id>' });
+  }
+  if (theme.startsWith('custom:')) {
+    const cid = theme.slice('custom:'.length);
+    if (!getCustomTheme(cid)) return reply.code(404).send({ error: 'unknown_theme' });
+  } else if (!THEME_IDS.has(theme)) {
     return reply.code(400).send({ error: 'theme must be one of: phonebox, amoled, neumorphism, depth' });
   }
   db.prepare("INSERT INTO settings (key, value) VALUES ('theme', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
@@ -2731,6 +2899,347 @@ app.put('/settings/theme', { preHandler: [deviceAuth, requireEnroller] }, async 
   app.log.info({ by: req.device, theme }, 'theme changed');
   return { ok: true, theme };
 });
+
+// --- Task 3.12 (v0.25.0): custom themes + YAML dashboard document -----------
+// GET /themes returns the four built-in token palettes plus every custom row;
+// writes are can_enroll. A custom theme id is a slug (dedup suffix -2, -3…).
+app.get('/themes', { preHandler: deviceAuth }, async () => ({
+  builtins: listBuiltinThemes(),
+  custom: listCustomThemes().map(t => ({ id: t.id, name: t.name, tokens: t.tokens })),
+}));
+
+app.post('/themes', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const b = req.body || {};
+  const name = typeof b.name === 'string' ? b.name.trim() : '';
+  if (!name || name.length > 40) {
+    return reply.code(400).send({ error: 'name must be a string (1..40 chars)' });
+  }
+  const tokErr = themeTokensError(b.tokens);
+  if (tokErr) return reply.code(400).send({ error: tokErr });
+  const base = slugifyActionId(name) || 'theme';
+  let id = base;
+  for (let n = 2; getCustomTheme(id) && n < 200; n++) id = `${base}-${n}`;
+  if (getCustomTheme(id)) {
+    return reply.code(409).send({ error: `could not allocate a unique id for '${name}'` });
+  }
+  db.prepare('INSERT INTO themes (id, name, tokens, created_at) VALUES (?, ?, ?, ?)')
+    .run(id, name, JSON.stringify(b.tokens), nowIso());
+  app.log.info({ by: req.device, theme: id }, 'custom theme created');
+  return reply.code(201).send({ ok: true, id, name, tokens: b.tokens });
+});
+
+app.patch('/themes/:id', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const row = getCustomTheme(req.params.id);
+  if (!row) return reply.code(404).send({ error: 'unknown_theme' });
+  const b = req.body || {};
+  const cur = themeRow(row);
+  const name = b.name !== undefined
+    ? (typeof b.name === 'string' ? b.name.trim() : '')
+    : cur.name;
+  if (!name || name.length > 40) {
+    return reply.code(400).send({ error: 'name must be a string (1..40 chars)' });
+  }
+  const tokens = b.tokens !== undefined ? b.tokens : cur.tokens;
+  const tokErr = themeTokensError(tokens);
+  if (tokErr) return reply.code(400).send({ error: tokErr });
+  db.prepare('UPDATE themes SET name = ?, tokens = ? WHERE id = ?')
+    .run(name, JSON.stringify(tokens), req.params.id);
+  app.log.info({ by: req.device, theme: req.params.id }, 'custom theme updated');
+  return { ok: true, id: req.params.id, name, tokens };
+});
+
+app.delete('/themes/:id', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const row = getCustomTheme(req.params.id);
+  if (!row) return reply.code(404).send({ error: 'unknown_theme' });
+  const wasActive = getTheme() === `custom:${req.params.id}`;
+  db.prepare('DELETE FROM themes WHERE id = ?').run(req.params.id);
+  if (wasActive) {
+    db.prepare("INSERT INTO settings (key, value) VALUES ('theme', 'phonebox') ON CONFLICT(key) DO UPDATE SET value = 'phonebox'").run();
+  }
+  app.log.info({ by: req.device, theme: req.params.id, reset: wasActive }, 'custom theme deleted');
+  return { ok: true, id: req.params.id, theme: getTheme(), reset: wasActive };
+});
+
+// GET/PUT /dashboard.yaml — the full dashboard as one YAML document (the
+// Home-Assistant-style "Advanced" editor). PUT is atomic: every page, widget
+// and theme is validated before one SQLite transaction; any error → 400 with
+// {error, path?} and NO changes. Pages are matched by name, widgets by id when
+// given else by (page, type, title); anything not listed is deleted.
+function dashboardDoc() {
+  const rows = listWidgets.all();
+  return {
+    theme: getTheme(),
+    pages: listPagesStmt.all().map(p => ({
+      name: p.name,
+      icon: p.icon || '',
+      widgets: rows.filter(w => w.page === p.id).map(w => {
+        const wr = widgetRow(w);
+        const cfg = { ...wr.config };
+        const icon = cfg.icon; delete cfg.icon;
+        const color = cfg.color; delete cfg.color;
+        const item = { id: wr.id, type: wr.type, title: wr.title };
+        if (icon !== undefined) item.icon = icon;
+        if (color !== undefined) item.color = color;
+        item.size = { w: wr.w, h: wr.h };
+        item.config = cfg;
+        return item;
+      }),
+    })),
+  };
+}
+
+app.get('/dashboard.yaml', { preHandler: deviceAuth }, async (_req, reply) => {
+  reply.type('text/yaml; charset=utf-8');
+  return yaml.dump(dashboardDoc(), { lineWidth: -1, noRefs: true, sortKeys: false });
+});
+
+app.put('/dashboard.yaml', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const fail = (error, path) => reply.code(400).send(path ? { error, path } : { error });
+  const raw = req.body;
+  let doc;
+  try {
+    doc = typeof raw === 'string' ? yaml.load(raw) : raw;
+  } catch (e) {
+    return fail(`invalid YAML: ${e.message}`);
+  }
+  if (!isPlainObject(doc)) return fail('document must be a YAML mapping');
+
+  // 1) themes (optional map slug -> {name, ...tokens}) — validated only here.
+  const themesPlan = [];
+  if (doc.themes !== undefined) {
+    if (!isPlainObject(doc.themes)) return fail('themes must be a mapping', 'themes');
+    for (const [slug, t] of Object.entries(doc.themes)) {
+      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(slug)) return fail(`invalid theme slug: ${slug}`, `themes.${slug}`);
+      if (!isPlainObject(t)) return fail('theme must be a mapping', `themes.${slug}`);
+      const name = t.name === undefined ? slug
+        : (typeof t.name === 'string' ? t.name.trim() : '');
+      if (!name || name.length > 40) return fail('theme name must be a string (1..40 chars)', `themes.${slug}.name`);
+      const tokens = { ...t }; delete tokens.name;
+      const terr = themeTokensError(tokens);
+      if (terr) return fail(terr, `themes.${slug}`);
+      themesPlan.push({ id: slug, name, tokens });
+    }
+  }
+  const customIds = new Set([
+    ...listCustomThemes().map(t => t.id), ...themesPlan.map(t => t.id),
+  ]);
+
+  // 2) theme (optional; builtin id or custom:<slug>).
+  let theme = getTheme();
+  if (doc.theme !== undefined) {
+    if (typeof doc.theme !== 'string') return fail('theme must be a string', 'theme');
+    if (doc.theme.startsWith('custom:')) {
+      if (!customIds.has(doc.theme.slice('custom:'.length))) {
+        return fail(`unknown theme: ${doc.theme}`, 'theme');
+      }
+      theme = doc.theme;
+    } else if (THEME_TOKENS[doc.theme]) {
+      theme = doc.theme;
+    } else {
+      return fail(`unknown theme: ${doc.theme}`, 'theme');
+    }
+  }
+
+  // 3) pages + widgets — validate everything into a plan first.
+  if (!Array.isArray(doc.pages) || doc.pages.length === 0) {
+    return fail('pages must be a non-empty list', 'pages');
+  }
+  if (doc.pages.length > 100) return fail('too many pages (max 100)', 'pages');
+  const existingPages = listPagesStmt.all();
+  const pageByName = new Map(existingPages.map(p => [p.name, p]));
+  const existingWidgets = listWidgets.all();
+  const widgetById = new Map(existingWidgets.map(w => [w.id, w]));
+  const matched = new Set();
+  const seenNames = new Set();
+  const pagePlan = [];
+
+  for (let pi = 0; pi < doc.pages.length; pi++) {
+    const p = doc.pages[pi];
+    const ppath = `pages[${pi}]`;
+    if (!isPlainObject(p)) return fail('page must be a mapping', ppath);
+    const name = typeof p.name === 'string' ? p.name.trim() : '';
+    if (!name || name.length > 40) return fail('page name must be a string (1..40 chars)', `${ppath}.name`);
+    if (seenNames.has(name)) return fail(`duplicate page name: ${name}`, `${ppath}.name`);
+    seenNames.add(name);
+    const existingPage = pageByName.get(name) || null;
+    const icon = p.icon !== undefined
+      ? (typeof p.icon === 'string' ? p.icon.trim() : null)
+      : (existingPage ? (existingPage.icon || '') : '');
+    if (icon === null || [...icon].length > 8) {
+      return fail('page icon must be a short glyph (0..8 chars)', `${ppath}.icon`);
+    }
+    const widgetsIn = p.widgets === undefined ? [] : p.widgets;
+    if (!Array.isArray(widgetsIn)) return fail('page widgets must be a list', `${ppath}.widgets`);
+    if (widgetsIn.length > 200) return fail('too many widgets on a page (max 200)', `${ppath}.widgets`);
+    const widgetPlan = [];
+    for (let wi = 0; wi < widgetsIn.length; wi++) {
+      const w = widgetsIn[wi];
+      const wpath = `${ppath}.widgets[${wi}]`;
+      if (!isPlainObject(w)) return fail('widget must be a mapping', wpath);
+      let existing = null;
+      if (w.id !== undefined) {
+        if (typeof w.id !== 'string' || !w.id) return fail('widget id must be a non-empty string', `${wpath}.id`);
+        existing = widgetById.get(w.id);
+        if (!existing) return fail(`unknown widget id: ${w.id}`, `${wpath}.id`);
+        if (matched.has(w.id)) return fail(`duplicate widget id: ${w.id}`, `${wpath}.id`);
+      }
+      const type = w.type !== undefined ? w.type : (existing ? existing.type : undefined);
+      const def = WIDGET_TYPE_MAP.get(type);
+      if (!def) return fail(`unknown widget type: ${String(type)}`, `${wpath}.type`);
+      const title = w.title !== undefined
+        ? (typeof w.title === 'string' ? w.title.trim() : '')
+        : (existing ? existing.title : def.name);
+      if (!title || title.length > 80) return fail('title must be a string (1..80 chars)', `${wpath}.title`);
+      // (page, type, title) matching only when no id was given.
+      if (!existing) {
+        const cand = existingWidgets.find(x => !matched.has(x.id) &&
+          x.page === (existingPage ? existingPage.id : -1) && x.type === type && x.title === title);
+        if (cand) existing = cand;
+      }
+      if (existing) matched.add(existing.id);
+      // size: {w,h} mapping (or legacy string / top-level w,h).
+      const base = existing ? widgetDims(existing) : (WIDGET_SIZE_WH[def.size] || WIDGET_SIZE_WH.md);
+      let sz;
+      if (isPlainObject(w.size)) {
+        sz = resolveWidgetSize({ w: w.size.w, h: w.size.h }, base);
+      } else {
+        sz = resolveWidgetSize(w, base);
+      }
+      if (sz.error) return fail(`${sz.detail} (${sz.error})`, `${wpath}.size`);
+      const cfg = isPlainObject(w.config) ? { ...w.config } : {};
+      if (w.config !== undefined && !isPlainObject(w.config)) {
+        return fail('config must be a JSON object', `${wpath}.config`);
+      }
+      if (w.icon !== undefined) cfg.icon = w.icon;
+      if (w.color !== undefined) cfg.color = w.color;
+      const cfgErr = widgetConfigError(cfg);
+      if (cfgErr) return fail(cfgErr, wpath);
+      widgetPlan.push({
+        existingId: existing ? existing.id : null,
+        type, title, w: sz.w, h: sz.h, size: sizeFromWH(sz.w, sz.h),
+        config: JSON.stringify(cfg), position: wi,
+      });
+    }
+    pagePlan.push({
+      id: existingPage ? existingPage.id : null, name, icon, position: pi, widgets: widgetPlan,
+    });
+  }
+
+  // 4) apply atomically — any throw rolls the whole document back.
+  const result = db.transaction(() => {
+    for (const t of themesPlan) {
+      db.prepare(`INSERT INTO themes (id, name, tokens, created_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name, tokens = excluded.tokens`)
+        .run(t.id, t.name, JSON.stringify(t.tokens), nowIso());
+    }
+    const keepPages = new Set();
+    const insPage = db.prepare('INSERT INTO pages (id, name, icon, position) VALUES (?, ?, ?, ?)');
+    const updPage = db.prepare('UPDATE pages SET name = ?, icon = ?, position = ? WHERE id = ?');
+    for (const p of pagePlan) {
+      let pid = p.id;
+      if (pid !== null) {
+        updPage.run(p.name, p.icon, p.position, pid);
+      } else {
+        pid = db.prepare('SELECT COALESCE(MAX(id), -1) + 1 AS m FROM pages').get().m;
+        insPage.run(pid, p.name, p.icon, p.position);
+      }
+      keepPages.add(pid);
+      p.resolvedId = pid;
+    }
+    const updWidget = db.prepare(`UPDATE widgets SET type = ?, title = ?, config = ?, page = ?,
+      position = ?, size = ?, w = ?, h = ? WHERE id = ?`);
+    const insWidget = db.prepare(`INSERT INTO widgets
+      (id, type, title, config, page, position, size, w, h, enabled, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`);
+    for (const p of pagePlan) {
+      for (const w of p.widgets) {
+        if (w.existingId) {
+          updWidget.run(w.type, w.title, w.config, p.resolvedId, w.position, w.size, w.w, w.h, w.existingId);
+        } else {
+          const base = slugifyActionId(w.title) || w.type;
+          let id = base;
+          for (let n = 2; getWidgetStmt.get(id) && n < 200; n++) id = `${base}-${n}`;
+          insWidget.run(id, w.type, w.title, w.config, p.resolvedId, w.position,
+            w.size, w.w, w.h, nowIso());
+        }
+      }
+    }
+    // Full-document semantics: widgets not listed are deleted; unlisted pages go.
+    for (const w of existingWidgets) {
+      if (!matched.has(w.id)) db.prepare('DELETE FROM widgets WHERE id = ?').run(w.id);
+    }
+    for (const p of existingPages) {
+      if (!keepPages.has(p.id)) db.prepare('DELETE FROM pages WHERE id = ?').run(p.id);
+    }
+    db.prepare("INSERT INTO settings (key, value) VALUES ('theme', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(theme);
+    return {
+      theme: getTheme(),
+      pages: listPagesStmt.all().map(pageRow),
+      widgets: listWidgets.all().map(widgetRow),
+    };
+  })();
+  invalidateWidgetData();
+  app.log.info({ by: req.device, pages: result.pages.length, widgets: result.widgets.length,
+    themes: themesPlan.length }, 'dashboard.yaml applied');
+  return { ok: true, ...result };
+});
+
+// --- Task 3.12 (v0.25.0): Studio routes --------------------------------------
+// Static page + assets (no auth: the page holds no data) and the session
+// handshake. Every data call from the page carries x-studio-token, which
+// deviceAuth resolves to the device that minted the token.
+const STUDIO_DIR = join(ROOT, 'studio');
+const STUDIO_PUBLIC_URL = process.env.STUDIO_PUBLIC_URL || 'https://mind.kranium.me/studio';
+const STUDIO_MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.ico': 'image/x-icon', '.yaml': 'text/yaml; charset=utf-8',
+  '.yml': 'text/yaml; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+};
+function serveStudioFile(reply, rel) {
+  const file = resolve(STUDIO_DIR, rel);
+  if (file !== STUDIO_DIR && !file.startsWith(STUDIO_DIR + sep)) {
+    return reply.code(400).send({ error: 'invalid path' });
+  }
+  let buf;
+  try { buf = readFileSync(file); } catch { return reply.code(404).send({ error: 'not found' }); }
+  const dot = file.lastIndexOf('.');
+  const ext = dot >= 0 ? file.slice(dot) : '';
+  return reply.type(STUDIO_MIME[ext] || 'application/octet-stream').send(buf);
+}
+app.get('/studio', async (_req, reply) => serveStudioFile(reply, 'index.html'));
+app.get('/studio/vendor/js-yaml.min.js', async (_req, reply) => {
+  let buf;
+  try { buf = readFileSync(join(ROOT, 'node_modules', 'js-yaml', 'dist', 'js-yaml.min.js')); }
+  catch { return reply.code(404).send({ error: 'not found' }); }
+  return reply.type('application/javascript; charset=utf-8').send(buf);
+});
+app.get('/studio/*', async (req, reply) => {
+  const rel = req.params['*'] || '';
+  if (!rel) return reply.code(404).send({ error: 'not found' });
+  return serveStudioFile(reply, rel);
+});
+
+app.post('/studio/session', { preHandler: deviceAuth }, async (req, reply) => {
+  pruneStudioSessions();
+  const token = randomBytes(16).toString('hex');
+  const expiresMs = Date.now() + STUDIO_TTL_MS;
+  studioSessions.set(token, { device: req.device, expires_at: expiresMs });
+  app.log.info({ by: req.device }, 'studio session minted');
+  return {
+    token,
+    url: `${STUDIO_PUBLIC_URL}#t=${token}`,
+    expires_at: new Date(expiresMs).toISOString(),
+  };
+});
+
+app.get('/studio/session', { preHandler: deviceAuth }, async (req) => ({
+  device: req.device,
+  can_enroll: canEnroll(req.device),
+  expires_at: req.studioExpiresAt ? new Date(req.studioExpiresAt).toISOString() : null,
+}));
 
 app.get('/templates', { preHandler: deviceAuth }, async () => ({
   templates: TEMPLATES.map(t => ({
@@ -2763,8 +3272,8 @@ app.post('/templates/:id/apply', { preHandler: [deviceAuth, requireEnroller] }, 
       createdPages.push(pageRow(getPageStmt.get(pid)));
     });
     const insWidget = db.prepare(`INSERT INTO widgets
-      (id, type, title, config, page, position, size, enabled, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`);
+      (id, type, title, config, page, position, size, w, h, enabled, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`);
     const createdWidgets = [];
     for (const w of tpl.widgets) {
       const def = WIDGET_TYPE_MAP.get(w.type);
@@ -2776,8 +3285,10 @@ app.post('/templates/:id/apply', { preHandler: [deviceAuth, requireEnroller] }, 
       const pageId = createdPages[w.page || 0]?.id ?? createdPages[0].id;
       const pos = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM widgets WHERE page = ?')
         .get(pageId).p;
+      const sz = resolveWidgetSize(w, WIDGET_SIZE_WH[def.size] || WIDGET_SIZE_WH.md);
+      const dims = sz.error ? (WIDGET_SIZE_WH[def.size] || WIDGET_SIZE_WH.md) : sz;
       insWidget.run(id, w.type, title, JSON.stringify(w.config || {}), pageId, pos,
-        w.size || def.size, ts);
+        sizeFromWH(dims.w, dims.h), dims.w, dims.h, ts);
       createdWidgets.push(widgetRow(getWidgetStmt.get(id)));
     }
     return { pages: createdPages, widgets: createdWidgets };
@@ -2980,6 +3491,10 @@ const shareGrant = db.prepare(
 // pipes request.raw straight to disk. This deliberately bypasses the JSON
 // bodyLimit; the 512 MB cap is enforced by counting bytes while streaming.
 app.addContentTypeParser('application/octet-stream', (_req, _payload, done) => done(null));
+// Task 3.12 (v0.25.0): PUT /dashboard.yaml bodies are raw YAML text.
+for (const ct of ['text/yaml', 'application/yaml', 'application/x-yaml', 'text/x-yaml']) {
+  app.addContentTypeParser(ct, { parseAs: 'string' }, (_req, body, done) => done(null, body));
+}
 
 app.get('/shares', { preHandler: deviceAuth }, async (req) => {
   const grantRows = db.prepare(
