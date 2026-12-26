@@ -43,7 +43,7 @@ async function rest(device, method, path, body, { noAuth = false } = {}) {
 }
 
 const TYPE_NAMES = ['connection', 'actions', 'fleet', 'system', 'pm2', 'docker',
-  'media', 'clip', 'notifications', 'processes', 'clock'];
+  'media', 'clip', 'notifications', 'processes', 'clock', 'homelab', 'status'];
 const TEST_TITLE = `mm widget ${Date.now().toString(36)}`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -69,8 +69,8 @@ async function main() {
     Array.isArray(before.json?.types) && Array.isArray(before.json?.widgets),
     { status: before.status });
   const types = before.json?.types || [];
-  check('registry has all eleven types', TYPE_NAMES.every(t => types.some(x => x.type === t)) &&
-    types.length === 11, { types: types.map(t => t.type) });
+  check('registry has all thirteen types', TYPE_NAMES.every(t => types.some(x => x.type === t)) &&
+    types.length === 13, { types: types.map(t => t.type) });
   check('registry entries have name/description/size/default_config',
     types.every(t => typeof t.name === 'string' && t.name.length > 0 &&
       typeof t.description === 'string' && typeof t.size === 'string' &&

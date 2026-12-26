@@ -275,6 +275,15 @@ const WIDGET_TYPES = [
   { type: 'clock', name: 'Clock', size: 'md',
     description: 'Local time and date (rendered on the device)',
     requires: 'works offline', default_config: {} },
+  // Task 3.14 (v0.27.0): homelab dashboard — our version of phonebox-homelab.
+  // The hub runs on the rig, so machine/docker/pm2/pihole/services/backups are
+  // all local probes; no cron, no push, no TLS pinning.
+  { type: 'homelab', name: 'Homelab', size: 'wide',
+    description: 'machine, docker, pm2, pihole, services, backups',
+    requires: 'needs hub on the rig', default_config: {} },
+  { type: 'status', name: 'Status', size: 'md',
+    description: 'Compact homelab health tile',
+    requires: 'needs hub on the rig', default_config: {} },
 ];
 const WIDGET_TYPE_MAP = new Map(WIDGET_TYPES.map(t => [t.type, t]));
 const WIDGET_SIZES = new Set(['sm', 'md', 'wide']);
@@ -2455,6 +2464,380 @@ async function providerProcesses() {
   return { ts: Date.now(), total_cpu: Math.round(totalCpu * 10) / 10, items };
 }
 
+// --- Task 3.14 (v0.27.0): homelab provider + status tile + alert transitions --
+// phonebox-homelab's job (machine stats, docker, pm2, pi-hole, service uptime
+// dots, backup ages) done by the hub itself: it runs ON the rig, so every
+// probe is local. Own 20 s cache, async probes with 2 s timeouts, total
+// budget 3 s. NEVER throws — a dead probe degrades to null / up:false.
+const HOMELAB_TTL_MS = 20_000;
+const HOMELAB_PROBE_TIMEOUT_MS = 2_000;
+const HOMELAB_BUDGET_MS = 3_000;
+const HOMELAB_SERVICES_PATH = join(ROOT, 'data', 'homelab-services.json');
+const HOMELAB_BACKUPS_PATH = join(ROOT, 'data', 'homelab-backups.json');
+const HOMELAB_PIHOLE_PASSWORD_PATH = join(ROOT, 'data', 'pihole-password');
+const HOMELAB_DEFAULT_SERVICES = [
+  { name: 'mind', url: 'http://127.0.0.1:7020/health' },
+  { name: 'watch', url: 'https://watch.kranium.me' },
+  { name: 'ai', url: 'https://ai.kranium.me' },
+  { name: 'drive', url: 'https://drive.kranium.me' },
+  { name: 'truestudy', url: 'https://truestudy.app' },
+  { name: 'hq', url: 'https://hq.kranium.me' },
+  { name: 'vault', url: 'https://vault.kranium.me' },
+];
+const HOMELAB_DEFAULT_BACKUPS = [
+  { name: 'backups', path: join(os.homedir(), 'homelab', 'backups') },
+  { name: 'pixel-backup', path: join(os.homedir(), 'homelab', 'pixel-backup') },
+];
+// Override files are read per call (not cached) so a test or leo can drop a
+// file in and see it on the next 20 s refresh. Bad JSON → fall back to default.
+function readOverrideList(path, key) {
+  try {
+    const arr = JSON.parse(readFileSync(path, 'utf8'));
+    if (!Array.isArray(arr) || arr.length === 0) return null;
+    return arr.filter(x => x && typeof x.name === 'string' && typeof x[key] === 'string')
+      .map(x => ({ name: x.name, [key]: x[key] }));
+  } catch { return null; }
+}
+
+// CPU% from os.cpus() tick deltas (first call approximates from loadavg).
+let homelabCpuPrev = null;
+function homelabCpuPct() {
+  try {
+    const cpus = os.cpus() || [];
+    if (!cpus.length) return null;
+    let idle = 0, total = 0;
+    for (const c of cpus) {
+      const t = c.times || {};
+      total += (t.user || 0) + (t.nice || 0) + (t.sys || 0) + (t.idle || 0) + (t.irq || 0);
+      idle += t.idle || 0;
+    }
+    const prev = homelabCpuPrev;
+    homelabCpuPrev = { idle, total };
+    if (!prev || total <= prev.total) {
+      const load = Math.min(1, os.loadavg()[0] / cpus.length);
+      return Math.round(load * 1000) / 10;
+    }
+    const dt = total - prev.total, di = idle - prev.idle;
+    return Math.round((1 - di / dt) * 1000) / 10;
+  } catch { return null; }
+}
+function homelabTempC() {
+  const paths = ['/sys/class/thermal/thermal_zone0/temp', '/sys/class/hwmon/hwmon0/temp1_input'];
+  for (const p of paths) {
+    try {
+      const raw = Number(readFileSync(p, 'utf8').trim());
+      if (Number.isFinite(raw) && raw > 0) return Math.round((raw / 1000) * 10) / 10;
+    } catch { /* try next source */ }
+  }
+  return null;
+}
+
+// 2 s abortable GET. `up` = any non-5xx/4xx response (redirects followed).
+async function probeHomelabService(s) {
+  const t0 = Date.now();
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), HOMELAB_PROBE_TIMEOUT_MS);
+  try {
+    const res = await fetch(s.url, { method: 'GET', redirect: 'follow', signal: ctl.signal });
+    try { await res.body?.cancel?.(); } catch { /* drain best-effort */ }
+    return { name: s.name, url: s.url, up: res.status < 400, ms: Date.now() - t0 };
+  } catch {
+    return { name: s.name, url: s.url, up: false, ms: Date.now() - t0 };
+  } finally { clearTimeout(timer); }
+}
+
+// `docker ps -a --format '{{.Names}} {{.State}}'` → running/total/stopped.
+async function providerDockerStopped() {
+  const out = await new Promise(res => execFile('docker',
+    ['ps', '-a', '--format', '{{.Names}} {{.State}}'],
+    { timeout: HOMELAB_PROBE_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+    (err, stdout) => res(err ? null : stdout)));
+  if (!out) return null;
+  const rows = out.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+    const i = l.lastIndexOf(' ');
+    return { name: l.slice(0, i), state: (l.slice(i + 1) || '').toLowerCase() };
+  }).filter(r => r.name);
+  const running = rows.filter(r => r.state === 'running').length;
+  return {
+    running, total: rows.length,
+    stopped: rows.filter(r => r.state !== 'running').map(r => r.name).slice(0, 5),
+  };
+}
+
+// pm2 jlist → online/total + up to 5 non-online names.
+async function providerPm2Stopped() {
+  const out = await new Promise(res => execFile('pm2', ['jlist'],
+    { timeout: HOMELAB_PROBE_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+    (err, stdout) => res(err ? null : stdout)));
+  if (!out) return null;
+  try {
+    const arr = JSON.parse(out);
+    if (!Array.isArray(arr)) return null;
+    const online = arr.filter(p => p?.pm2_env?.status === 'online').length;
+    return {
+      online, total: arr.length,
+      stopped: arr.filter(p => p?.pm2_env?.status !== 'online')
+        .map(p => p?.name).filter(n => typeof n === 'string').slice(0, 5),
+    };
+  } catch { return null; }
+}
+
+// Pi-hole v6 local API. Credentials: PIHOLE_PASSWORD env or data/pihole-password.
+// No credential → null (the widget hides the box). Never throws.
+function homelabPiholePassword() {
+  if (typeof process.env.PIHOLE_PASSWORD === 'string' && process.env.PIHOLE_PASSWORD.trim()) {
+    return process.env.PIHOLE_PASSWORD.trim();
+  }
+  try {
+    const pw = readFileSync(HOMELAB_PIHOLE_PASSWORD_PATH, 'utf8').trim();
+    return pw || null;
+  } catch { return null; }
+}
+async function providerPihole() {
+  const pw = homelabPiholePassword();
+  if (!pw) return null;
+  const base = (process.env.PIHOLE_URL || 'http://127.0.0.1:8080').replace(/\/$/, '');
+  const jfetch = async (path, opts = {}) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), HOMELAB_PROBE_TIMEOUT_MS);
+    try {
+      const res = await fetch(base + path, { ...opts, signal: ctl.signal });
+      const json = await res.json().catch(() => null);
+      return res.ok ? json : null;
+    } catch { return null; } finally { clearTimeout(timer); }
+  };
+  try {
+    const auth = await jfetch('/api/auth', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: pw }),
+    });
+    const sid = auth?.session?.sid;
+    if (typeof sid !== 'string' || !sid) return null;
+    const [summary, blocking] = await Promise.all([
+      jfetch('/api/stats/summary', { headers: { sid } }),
+      jfetch('/api/dns/blocking', { headers: { sid } }),
+    ]);
+    // logout best-effort — keeps the FTL session table clean
+    jfetch('/api/auth', { method: 'DELETE', headers: { sid } }).catch(() => {});
+    const pct = summary?.queries?.percent_blocked;
+    if (!Number.isFinite(Number(pct))) return null;
+    const blk = blocking?.blocking;
+    return {
+      blocked_pct: Math.round(Number(pct) * 10) / 10,
+      blocking: blk === 'enabled' || blk === true,
+    };
+  } catch { return null; }
+}
+
+// Newest file mtime under a dir (depth-limited walk) → age in hours.
+function newestMtimeMs(dir, depth = 4) {
+  let newest = 0, entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return 0; }
+  for (const e of entries) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) {
+      if (depth > 0) newest = Math.max(newest, newestMtimeMs(p, depth - 1));
+    } else {
+      try { newest = Math.max(newest, statSync(p).mtimeMs); } catch { /* gone */ }
+    }
+  }
+  return newest;
+}
+function homelabBackupAge(name, dir) {
+  const newest = newestMtimeMs(dir);
+  if (!newest) return { name, age_h: null };
+  return { name, age_h: Math.round(((Date.now() - newest) / 3_600_000) * 10) / 10 };
+}
+
+function homelabProblems(h) {
+  const out = [];
+  const m = h.machine || {};
+  for (const s of h.services || []) if (!s.up) out.push(`${s.name} down`);
+  if (Number.isFinite(m.disk_used_pct) && m.disk_used_pct > 90) out.push(`disk ${m.disk_used_pct}%`);
+  if (Number.isFinite(m.mem_used_pct) && m.mem_used_pct > 90) out.push(`mem ${m.mem_used_pct}%`);
+  if (Number.isFinite(m.temp_c) && m.temp_c > 80) out.push(`temp ${m.temp_c}°C`);
+  for (const b of h.backups || []) {
+    if (Number.isFinite(b.age_h) && b.age_h > 48) out.push(`backup ${b.name} ${Math.round(b.age_h)}h old`);
+  }
+  return out;
+}
+function homelabStatusOf(h, problems) {
+  const anyDown = (h.services || []).some(s => !s.up);
+  const disk = h.machine?.disk_used_pct;
+  const bad = anyDown || (Number.isFinite(disk) && disk > 95);
+  return bad ? 'bad' : (problems.length ? 'warn' : 'ok');
+}
+
+async function computeHomelab() {
+  const empty = {
+    machine: { hostname: os.hostname(), temp_c: null, cpu_pct: null, mem_used_pct: null,
+      disk_used_pct: null, uptime_s: Math.round(os.uptime()) },
+    docker: null, pm2: null, pihole: null, services: [], backups: [], problems: [], status: 'warn',
+  };
+  try {
+    const sys = providerSystem();
+    const machine = {
+      hostname: os.hostname(),
+      temp_c: homelabTempC(),
+      cpu_pct: homelabCpuPct(),
+      mem_used_pct: sys.mem_used_pct,
+      disk_used_pct: sys.disk_used_pct,
+      uptime_s: Math.round(os.uptime()),
+    };
+    const servicesIn = readOverrideList(HOMELAB_SERVICES_PATH, 'url')
+      || HOMELAB_DEFAULT_SERVICES.map(s => ({ name: s.name, url: s.url }));
+    const backupsIn = readOverrideList(HOMELAB_BACKUPS_PATH, 'path')
+      || HOMELAB_DEFAULT_BACKUPS.map(b => ({ name: b.name, path: b.path }));
+    const work = [
+      providerDockerStopped(), providerPm2Stopped(), providerPihole(),
+      Promise.all(servicesIn.map(probeHomelabService)),
+      Promise.resolve(backupsIn.map(b => homelabBackupAge(b.name, b.path))),
+    ];
+    // Total budget: 3 s. Anything not settled by then degrades to null.
+    const settled = await Promise.race([
+      Promise.allSettled(work),
+      new Promise(res => setTimeout(() => res(null), HOMELAB_BUDGET_MS)),
+    ]);
+    const val = (r, d) => (r && r.status === 'fulfilled' ? r.value : d);
+    const docker = val(settled?.[0], null);
+    const pm2 = val(settled?.[1], null);
+    const pihole = val(settled?.[2], null);
+    const services = val(settled?.[3],
+      servicesIn.map(s => ({ name: s.name, url: s.url, up: false, ms: null })));
+    const backups = val(settled?.[4],
+      backupsIn.map(b => ({ name: b.name, age_h: null })));
+    const h = { machine, docker, pm2, pihole, services, backups, problems: [], status: 'warn' };
+    h.problems = homelabProblems(h);
+    h.status = homelabStatusOf(h, h.problems);
+    return h;
+  } catch (e) {
+    app.log.warn({ err: e?.message }, 'homelab probe failed — returning empty shape');
+    return empty;
+  }
+}
+
+const homelabCache = { at: 0, data: null, inflight: null };
+function invalidateHomelab() { homelabCache.at = 0; homelabCache.data = null; }
+async function getHomelab() {
+  if (homelabCache.data && Date.now() - homelabCache.at < HOMELAB_TTL_MS) return homelabCache.data;
+  if (homelabCache.inflight) return homelabCache.inflight;
+  homelabCache.inflight = computeHomelab()
+    .then(d => { homelabCache.data = d; homelabCache.at = Date.now(); return d; })
+    .catch(() => homelabCache.data)
+    .finally(() => { homelabCache.inflight = null; });
+  return homelabCache.inflight;
+}
+function providerStatusFromHomelab(h) {
+  if (!h) return null;
+  return {
+    hostname: h.machine?.hostname ?? os.hostname(),
+    status: h.status,
+    problems_count: (h.problems || []).length,
+    temp_c: h.machine?.temp_c ?? null,
+    cpu_pct: h.machine?.cpu_pct ?? null,
+    mem_used_pct: h.machine?.mem_used_pct ?? null,
+    disk_used_pct: h.machine?.disk_used_pct ?? null,
+  };
+}
+
+// --- Task 3.14: hub-side alert transitions ----------------------------------
+// 60 s tick. In-memory transition state (per key) + 6 h re-notify cooldown.
+// First tick after boot only PRIMES the state — no deploy-time notification
+// storm for problems that already existed. Fan-out uses the notify_evt frame
+// shape with from:'hub'; the row is stored with from_device='hub' (a hub
+// notification, never a fake device row) so the Notifications widget shows it.
+const HOMELAB_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const homelabAlertState = new Map(); // key → { active, lastNotified }
+let homelabAlertPrimed = false;
+let homelabAlertBusy = false;
+
+function fanOutHubNotification({ app: appName = 'Homelab', title, text }) {
+  const ts = Date.now();
+  const frame = { type: 'notify_evt', from: 'hub', app: appName, title, text, ts };
+  try {
+    db.prepare(`INSERT OR REPLACE INTO notifications
+      (id, from_device, app, title, text, ts, created_at) VALUES (?, 'hub', ?, ?, ?, ?, ?)`)
+      .run(randomUUID(), appName, title, text, ts, nowIso());
+    db.prepare(`DELETE FROM notifications WHERE rowid NOT IN (
+      SELECT rowid FROM notifications ORDER BY ts DESC, rowid DESC LIMIT 200)`).run();
+  } catch (e) { app.log.warn({ err: e?.message }, 'hub notification store failed'); }
+  broadcastFrame(frame);
+  app.log.info({ app: appName, title, ts }, 'hub notification fanned out');
+}
+
+// Pure-ish transition evaluator: returns the notifications to send and
+// mutates homelabAlertState. `prime` records the baseline without notifying.
+// A new problem must be seen on TWO consecutive ticks (strikes >= 2) before it
+// notifies — a single failed probe (flap, test override, 2 s timeout) never
+// pings the phone. Recovery notifies immediately and resets the cooldown.
+function evaluateHomelabAlerts(h, { now = Date.now(), prime = false } = {}) {
+  const alerts = [];
+  if (!h) return alerts;
+  const seen = new Set();
+  const consider = (key, active, enter, leave) => {
+    seen.add(key);
+    const prev = homelabAlertState.get(key) || { active: false, strikes: 0, lastNotified: 0 };
+    if (prime) {
+      homelabAlertState.set(key, {
+        active: !!active, strikes: active ? 2 : 0, lastNotified: active ? now : 0,
+      });
+      return;
+    }
+    if (active) {
+      const strikes = (prev.active ? prev.strikes : 0) + 1;
+      const due = strikes >= 2
+        && (prev.lastNotified === 0 || now - prev.lastNotified >= HOMELAB_ALERT_COOLDOWN_MS);
+      if (due) {
+        alerts.push(enter);
+        homelabAlertState.set(key, { active: true, strikes, lastNotified: now });
+      } else {
+        homelabAlertState.set(key, { active: true, strikes, lastNotified: prev.lastNotified });
+      }
+    } else {
+      if (prev.active && leave) {
+        alerts.push(leave);
+        homelabAlertState.set(key, { active: false, strikes: 0, lastNotified: 0 });
+      } else {
+        homelabAlertState.set(key, { active: false, strikes: 0, lastNotified: prev.lastNotified });
+      }
+    }
+  };
+  for (const s of h.services || []) {
+    consider(`service:${s.name}`, !s.up,
+      { title: `Service down: ${s.name}`, text: `${s.name} (${s.url}) is not responding` },
+      { title: `Service back up: ${s.name}`, text: `${s.name} is responding again` });
+  }
+  const disk = h.machine?.disk_used_pct;
+  if (Number.isFinite(disk)) {
+    consider('disk', disk > 90,
+      { title: 'Disk almost full', text: `Rig disk at ${disk}%` }, null);
+  }
+  for (const b of h.backups || []) {
+    if (!Number.isFinite(b.age_h)) continue;
+    consider(`backup:${b.name}`, b.age_h > 48,
+      { title: `Backup stale: ${b.name}`,
+        text: `${b.name} is ${Math.round(b.age_h)}h old (limit 48h)` }, null);
+  }
+  // Forget keys whose service/backup disappeared from the config.
+  for (const k of [...homelabAlertState.keys()]) if (!seen.has(k)) homelabAlertState.delete(k);
+  return alerts;
+}
+
+async function homelabAlertTick() {
+  if (homelabAlertBusy) return;
+  homelabAlertBusy = true;
+  try {
+    const h = await getHomelab();
+    const prime = !homelabAlertPrimed;
+    const alerts = evaluateHomelabAlerts(h, { prime });
+    if (prime) { homelabAlertPrimed = true; return; }
+    for (const a of alerts) fanOutHubNotification(a);
+  } catch (e) {
+    app.log.warn({ err: e?.message }, 'homelab alert tick failed');
+  } finally { homelabAlertBusy = false; }
+}
+setInterval(() => { homelabAlertTick().catch(() => {}); }, 60_000).unref();
+
 function providerClip() {
   const r = db.prepare(`SELECT id, from_device, text, image_mime, pinned, created_at
     FROM clip_history ORDER BY created_at DESC, rowid DESC LIMIT 1`).get();
@@ -2536,10 +2919,20 @@ async function computeWidgetData(device) {
     app_version: devRow?.app_version ?? null,
     hub: 'mind.kranium.me',
   };
+  const widgetRows = db.prepare('SELECT id, type FROM widgets ORDER BY page, position, id').all();
+  // Task 3.14: homelab/status ride their own 20 s cache (async probes), not
+  // the 5 s payload cache — only probed when a widget of that type exists.
+  let homelabPayload = null;
+  if (widgetRows.some(w => w.type === 'homelab' || w.type === 'status')) {
+    const h = await getHomelab();
+    homelabPayload = { homelab: h, status: providerStatusFromHomelab(h) };
+  }
   const data = {};
-  for (const w of db.prepare('SELECT id, type FROM widgets ORDER BY page, position, id').all()) {
+  for (const w of widgetRows) {
     let payload = w.type === 'connection' ? connection
       : w.type === 'clock' ? null
+      : w.type === 'homelab' ? homelabPayload?.homelab ?? null
+      : w.type === 'status' ? homelabPayload?.status ?? null
       : (Object.prototype.hasOwnProperty.call(widgetsDataCache.data, w.type)
         ? widgetsDataCache.data[w.type] : null);
     // Task 3.9: sparkline history rides on the system + processes payloads.
@@ -2709,6 +3102,17 @@ const TEMPLATES = [
       { type: 'actions', title: 'Actions', page: 0, size: 'wide', config: {} },
       { type: 'fleet', title: 'Fleet', page: 0, size: 'md', config: {} },
       { type: 'processes', title: 'Processes', page: 0, size: 'wide', config: {} },
+    ],
+  },
+  {
+    // Task 3.14 (v0.27.0): the homelab page — one 4x2 card + the compact
+    // status tile (2x1).
+    id: 'homelab', name: 'Homelab',
+    description: 'The rig at a glance: machine, docker, pm2, pi-hole, services and backups.',
+    pages: [{ name: 'Homelab', icon: '⌂' }],
+    widgets: [
+      { type: 'homelab', title: 'Homelab', page: 0, size: 'wide', w: 4, h: 2, config: {} },
+      { type: 'status', title: 'Status', page: 0, size: 'md', w: 2, h: 1, config: {} },
     ],
   },
 ];

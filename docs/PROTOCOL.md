@@ -1016,3 +1016,85 @@ pages:
   opens the URL via an `ACTION_VIEW` intent.
 - Edit mode: the widget sheet has W/H steppers (1..4 / 1..3); the editor grid
   flows 4-column rows by span and saves `w`/`h` through the layout endpoint.
+
+## v1.19 (additive — Task 3.14: Homelab widget + status tile)
+
+The hub now computes the homelab dashboard itself (our version of
+phonebox-homelab): it runs on the rig, so machine/docker/pm2/pi-hole/services/
+backups are local probes — no cron, no push, no TLS pinning.
+
+### Widget types
+
+- `homelab` — name "Homelab", `size: wide` (default 4x2), description
+  "machine, docker, pm2, pihole, services, backups", requires "needs hub on the
+  rig".
+- `status` — name "Status", `size: md` (2x1), compact tile, requires "needs hub
+  on the rig".
+
+### `GET /widgets/data` payloads
+
+`homelab` (device auth, any device; computed only when a widget of the type
+exists; own ~20 s cache, async probes with 2 s timeouts, total budget 3 s,
+never throws — dead probes degrade to null / `up:false`):
+
+```
+{
+  machine: { hostname, temp_c, cpu_pct, mem_used_pct, disk_used_pct, uptime_s },
+  docker:  { running, total, stopped:[names ≤5] } | null,
+  pm2:     { online, total, stopped:[names ≤5] } | null,
+  pihole:  { blocked_pct, blocking } | null,
+  services: [{ name, url, up, ms }],
+  backups: [{ name, age_h }],
+  problems: [string],           // "<name> down", "disk 93%", "mem 92%",
+                                // "temp 85°C", "backup <name> 60h old"
+  status: 'ok' | 'warn' | 'bad'  // bad = any service down or disk > 95
+}
+```
+
+`status` (same cache):
+
+```
+{ hostname, status, problems_count, temp_c, cpu_pct, mem_used_pct, disk_used_pct }
+```
+
+Probes: `machine` reuses the system provider (mem/disk via `os`/`statfs`) plus
+CPU% from `os.cpus()` tick deltas and temp from
+`/sys/class/thermal/thermal_zone0/temp` (fallback `/sys/class/hwmon/hwmon0/temp1_input`,
+millidegrees → °C). `docker` = `docker ps -a --format '{{.Names}} {{.State}}'`.
+`pm2` = `pm2 jlist` (non-`online` → stopped). `services` default list: mind
+(`http://127.0.0.1:7020/health`), watch, ai, drive, truestudy, hq, vault;
+override per call via `data/homelab-services.json` (`[{name,url}]`). `backups`
+default dirs `~/homelab/backups` + `~/homelab/pixel-backup` (newest file mtime,
+recursive ≤4 levels); override `data/homelab-backups.json` (`[{name,path}]`).
+`pihole` uses the Pi-hole v6 local API (`PIHOLE_PASSWORD` env or
+`data/pihole-password`; `POST /api/auth` → `sid` → `GET /api/stats/summary` +
+`GET /api/dns/blocking`); no credential or no answer → null (box hidden).
+
+### Hub-side alerts
+
+- 60 s interval, in-memory per-key transition state + 6 h re-notify cooldown.
+- Keys: `service:<name>` (down → "Service down: <name>", recovery → "Service
+  back up: <name>"), `disk` (disk > 90), `backup:<name>` (age > 48 h).
+- A new problem must be observed on two consecutive ticks (strike debounce)
+  before it notifies; the first tick after boot only primes the baseline (no
+  deploy-time notification storm).
+- Fan-out: `notify_evt { type:'notify_evt', from:'hub', app:'Homelab', title,
+  text, ts }` broadcast to every online socket and stored in `notifications`
+  with `from_device='hub'` (a hub notification — no fake device row).
+
+### Template
+
+`GET /templates` gains `homelab` — page "Homelab" with `homelab` 4x2 +
+`status` 2x1 (config `{}`).
+
+### Android (v0.27.0, versionCode 29)
+
+- `homelab` renderer: status line (✓ All good / ⚠ N problems, green/amber/red),
+  four stat tiles (TEMP/CPU/RAM/DISK with amber/red levels: cpu>80, mem>85,
+  disk>85 amber; disk>95, temp>80 red), DOCKER row (running/total + stopped
+  names), PM2 row (online/total + stopped names), PIHOLE row (blocked % +
+  BLOCKING ON/OFF) when present, SERVICES dots (green/red + name + ms for down
+  ones), BACKUPS line (name age). Empty/loading state.
+- `status` renderer: compact tile — dot + hostname + problems count + 4 mini
+  values.
+- Studio previews (`studio/js/widgets.js`) mirror both shapes.

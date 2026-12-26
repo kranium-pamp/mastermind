@@ -2375,6 +2375,77 @@ private fun fmtUptime(s: Int): String {
 private fun fmtPct(v: Double): String =
     if (v == Math.floor(v)) "${v.toInt()}%" else String.format(Locale.US, "%.1f%%", v)
 
+// --- Task 3.14 (v0.27.0): homelab card helpers -------------------------------
+private val HomelabRed = Color(0xFFFF6B7A)
+
+// amber/red thresholds: cpu>80, mem>85, disk>85 amber; disk>95, temp>80 red.
+private fun homelabLevel(v: Double?, amber: Double, red: Double): Color = when {
+    v == null -> Pb.Muted
+    v > red -> HomelabRed
+    v > amber -> Pb.Amber
+    else -> Pb.Text
+}
+
+@Composable
+private fun HomelabStat(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(Pb.Bg.copy(alpha = 0.55f))
+            .padding(vertical = 5.dp, horizontal = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Text(
+            label,
+            fontSize = 8.sp,
+            letterSpacing = 0.6.sp,
+            color = Pb.Muted,
+            maxLines = 1
+        )
+        Text(
+            value,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = color,
+            maxLines = 1
+        )
+    }
+}
+
+// Stopped names joined for the docker/pm2 rows (hub already caps at 5).
+private fun homelabStopped(o: JSONObject?): String {
+    val arr = o?.optJSONArray("stopped") ?: return ""
+    val out = ArrayList<String>()
+    for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { out.add(it) }
+    return out.joinToString(", ")
+}
+
+private fun fmtAgeH(h: Double): String =
+    if (h >= 24) String.format(Locale.US, "%.1fd", h / 24) else String.format(Locale.US, "%.1fh", h)
+
+@Composable
+private fun HomelabRow(label: String, value: String, detail: String, valueColor: Color = Pb.Text) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(label, fontSize = 8.sp, letterSpacing = 0.6.sp, color = Pb.Muted, maxLines = 1)
+        Text(value, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = valueColor, maxLines = 1)
+        if (detail.isNotBlank()) {
+            Text(
+                detail,
+                fontSize = 9.sp,
+                color = Pb.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
 @Composable
 private fun WidgetBody(
     w: Widgets.Widget,
@@ -3016,6 +3087,230 @@ private fun WidgetBody(
                 style = MaterialTheme.typography.bodySmall,
                 color = Pb.Muted
             )
+        }
+
+        "homelab" -> {
+            // Task 3.14 (v0.27.0): the whole rig on one card — status line,
+            // 4 stat tiles, docker/pm2/pi-hole rows, service dots, backups.
+            val o = widgetObj(payload)
+            WidgetCard(w, accent = accent) {
+                if (o == null) {
+                    Text("—", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "homelab unavailable",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Pb.Muted
+                    )
+                } else {
+                    val machine = o.optJSONObject("machine")
+                    val docker = o.optJSONObject("docker")
+                    val pm2 = o.optJSONObject("pm2")
+                    val pihole = o.optJSONObject("pihole")
+                    val services = o.optJSONArray("services")
+                    val backups = o.optJSONArray("backups")
+                    val problems = o.optJSONArray("problems")
+                    val status = o.optString("status", "warn")
+                    val temp = machine?.optDouble("temp_c", Double.NaN)?.takeIf { !it.isNaN() }
+                    val cpu = machine?.optDouble("cpu_pct", Double.NaN)?.takeIf { !it.isNaN() }
+                    val mem = machine?.optDouble("mem_used_pct", Double.NaN)?.takeIf { !it.isNaN() }
+                    val disk = machine?.optDouble("disk_used_pct", Double.NaN)?.takeIf { !it.isNaN() }
+                    val probCount = problems?.length() ?: 0
+                    val statusColor = when (status) {
+                        "ok" -> Pb.Green
+                        "bad" -> HomelabRed
+                        else -> Pb.Amber
+                    }
+                    val statusText = when {
+                        status == "ok" -> "✓ All good"
+                        probCount == 1 -> "⚠ 1 problem"
+                        probCount > 1 -> "⚠ $probCount problems"
+                        else -> "⚠ $status"
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                statusText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = statusColor,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            val host = machine?.optString("hostname").orEmpty()
+                            if (host.isNotBlank()) {
+                                Text(host, fontSize = 9.sp, color = Pb.Muted, maxLines = 1)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            HomelabStat(
+                                "TEMP", temp?.let { "${it.toInt()}°" } ?: "—",
+                                homelabLevel(temp, 80.0, 80.0), Modifier.weight(1f)
+                            )
+                            HomelabStat(
+                                "CPU", cpu?.let { fmtPct(it) } ?: "—",
+                                homelabLevel(cpu, 80.0, 95.0), Modifier.weight(1f)
+                            )
+                            HomelabStat(
+                                "RAM", mem?.let { fmtPct(it) } ?: "—",
+                                homelabLevel(mem, 85.0, 95.0), Modifier.weight(1f)
+                            )
+                            HomelabStat(
+                                "DISK", disk?.let { fmtPct(it) } ?: "—",
+                                homelabLevel(disk, 85.0, 95.0), Modifier.weight(1f)
+                            )
+                        }
+                        HomelabRow(
+                            "DOCKER",
+                            if (docker != null) "${docker.optInt("running")}/${docker.optInt("total")}" else "—",
+                            homelabStopped(docker)
+                        )
+                        HomelabRow(
+                            "PM2",
+                            if (pm2 != null) "${pm2.optInt("online")}/${pm2.optInt("total")}" else "—",
+                            homelabStopped(pm2)
+                        )
+                        if (pihole != null) {
+                            val blk = pihole.optBoolean("blocking", false)
+                            HomelabRow(
+                                "PIHOLE",
+                                String.format(Locale.US, "%.1f%%", pihole.optDouble("blocked_pct", 0.0)),
+                                if (blk) "BLOCKING ON" else "BLOCKING OFF",
+                                if (blk) Pb.Text else Pb.Amber
+                            )
+                        }
+                        if (services != null && services.length() > 0) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("SERVICES", fontSize = 8.sp, letterSpacing = 0.6.sp, color = Pb.Muted)
+                                for (i in 0 until minOf(services.length(), 7)) {
+                                    val s = services.optJSONObject(i) ?: continue
+                                    val up = s.optBoolean("up", false)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (up) Pb.Green else HomelabRed)
+                                        )
+                                        Text(
+                                            s.optString("name"),
+                                            fontSize = 8.sp,
+                                            color = if (up) Pb.Muted else HomelabRed,
+                                            maxLines = 1
+                                        )
+                                        if (!up) {
+                                            Text(
+                                                "${s.optInt("ms", 0)}ms",
+                                                fontSize = 7.sp,
+                                                color = Pb.Muted,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (backups != null && backups.length() > 0) {
+                            val parts = ArrayList<String>()
+                            var stale = false
+                            for (i in 0 until backups.length()) {
+                                val b = backups.optJSONObject(i) ?: continue
+                                val age = b.optDouble("age_h", Double.NaN)
+                                if (age.isNaN()) {
+                                    parts.add("${b.optString("name")} —")
+                                } else {
+                                    if (age > 48) stale = true
+                                    parts.add("${b.optString("name")} ${fmtAgeH(age)}")
+                                }
+                            }
+                            HomelabRow(
+                                "BACKUPS", "", parts.joinToString(" · "),
+                                if (stale) Pb.Amber else Pb.Muted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        "status" -> {
+            // Task 3.14: compact 2x1 health tile — dot + hostname + 4 minis.
+            val o = widgetObj(payload)
+            WidgetCard(w, accent = accent) {
+                if (o == null) {
+                    Text("—", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "status unavailable",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Pb.Muted
+                    )
+                } else {
+                    val status = o.optString("status", "warn")
+                    val count = o.optInt("problems_count", 0)
+                    val dot = when (status) {
+                        "ok" -> Pb.Green
+                        "bad" -> HomelabRed
+                        else -> Pb.Amber
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusDot(color = dot, pulsing = false)
+                        Text(
+                            o.optString("hostname", "rig"),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Pb.Text,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            when {
+                                status == "ok" -> "OK"
+                                count == 1 -> "⚠ 1"
+                                count > 1 -> "⚠ $count"
+                                else -> status.uppercase(Locale.US)
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = dot,
+                            maxLines = 1
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val temp = o.optDouble("temp_c", Double.NaN).takeIf { !it.isNaN() }
+                        val cpu = o.optDouble("cpu_pct", Double.NaN).takeIf { !it.isNaN() }
+                        val mem = o.optDouble("mem_used_pct", Double.NaN).takeIf { !it.isNaN() }
+                        val disk = o.optDouble("disk_used_pct", Double.NaN).takeIf { !it.isNaN() }
+                        HomelabStat(
+                            "TEMP", temp?.let { "${it.toInt()}°" } ?: "—",
+                            homelabLevel(temp, 80.0, 80.0), Modifier.weight(1f)
+                        )
+                        HomelabStat(
+                            "CPU", cpu?.let { fmtPct(it) } ?: "—",
+                            homelabLevel(cpu, 80.0, 95.0), Modifier.weight(1f)
+                        )
+                        HomelabStat(
+                            "RAM", mem?.let { fmtPct(it) } ?: "—",
+                            homelabLevel(mem, 85.0, 95.0), Modifier.weight(1f)
+                        )
+                        HomelabStat(
+                            "DISK", disk?.let { fmtPct(it) } ?: "—",
+                            homelabLevel(disk, 85.0, 95.0), Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
         }
 
         else -> WidgetCard(w, accent = accent) {

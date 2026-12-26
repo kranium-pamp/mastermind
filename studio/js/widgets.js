@@ -4,10 +4,12 @@
 export const TYPE_GLYPH = {
   connection: '⇄', actions: '⚡', fleet: '⇉', system: '▤', pm2: '◎', docker: '⬡',
   media: '♪', clip: '⎘', notifications: '◔', processes: '◈', clock: '◷',
+  homelab: '⌂', status: '●',
 };
 export const TYPE_ACCENT_KEY = {
   connection: 'accent', actions: 'accent', fleet: 'net', system: 'ram', pm2: 'net',
   docker: 'disk', media: 'accent', clip: 'disk', notifications: 'ram', processes: 'cpu', clock: 'accent',
+  homelab: 'net', status: 'accent',
 };
 export const SWATCHES = ['#FF4D8F', '#22D3EE', '#6EE7A0', '#FFB454', '#B79CFF', '#A9C7FF', '#FF6B7A', '#F8FAFC'];
 
@@ -236,6 +238,97 @@ function renderClock(w) {
     <div class="wsub">${esc(date)}</div>`;
 }
 
+// ------------------------------------------------- Task 3.14: homelab/status --
+// Mirrors the Android renderers: status line, 4 stat tiles, docker/pm2/pihole
+// rows, service dots and a backups line — built from the /widgets/data shapes.
+const HOMELAB_AMBER = '#FFB454';
+function homelabStatusColor(st) {
+  return st === 'ok' ? 'var(--t-net)' : st === 'bad' ? 'var(--t-accent)' : HOMELAB_AMBER;
+}
+function homelabPct(v) {
+  return (v === null || v === undefined || !Number.isFinite(Number(v))) ? '—' : fmtPct(Number(v));
+}
+function homelabAgeH(h) {
+  const n = Number(h);
+  if (!Number.isFinite(n)) return '—';
+  return n >= 24 ? `${(n / 24).toFixed(1)}d` : `${n.toFixed(1)}h`;
+}
+
+function renderHomelab(w, d) {
+  const o = d && typeof d === 'object' ? d : null;
+  if (!o || !o.machine) return emptyState(w, 'Homelab', 'homelab probes unavailable');
+  const m = o.machine || {};
+  const probs = Array.isArray(o.problems) ? o.problems : [];
+  const st = o.status === 'ok' ? 'ok' : o.status === 'bad' ? 'bad' : 'warn';
+  const col = homelabStatusColor(st);
+  const statusText = st === 'ok' ? '✓ All good'
+    : `⚠ ${probs.length || 1} problem${probs.length === 1 ? '' : 's'}`;
+  const stopped = x => (x && Array.isArray(x.stopped) && x.stopped.length) ? x.stopped.join(', ') : '';
+  const tile = (k, v) => `<div class="tile" style="padding:5px 6px;gap:2px"><div class="wk" style="font-size:8.5px">${k}</div><div class="wstrong" style="font-size:13px">${esc(v)}</div></div>`;
+  const row = (k, v, extra, tint) => `<div class="wrow" style="gap:6px">
+      <span class="wk" style="font-size:8.5px;width:46px">${k}</span>
+      <span class="wstrong" style="font-size:11px${tint ? `;color:${tint}` : ''}">${esc(v)}</span>
+      <span class="wsub" style="flex:1;text-align:right;font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(extra || '')}</span>
+    </div>`;
+  const lines = [];
+  lines.push(`<div class="wrow" style="gap:6px">
+      <span class="wstrong" style="font-size:12px;color:${col}">${esc(statusText)}</span>
+      <span class="wsub" style="margin-left:auto">${esc(m.hostname || '')}</span>
+    </div>`);
+  lines.push(`<div class="tiles" style="grid-template-columns:repeat(4,minmax(0,1fr));gap:5px">
+      ${tile('TEMP', m.temp_c != null ? `${Math.round(Number(m.temp_c))}°` : '—')}
+      ${tile('CPU', homelabPct(m.cpu_pct))}
+      ${tile('RAM', homelabPct(m.mem_used_pct))}
+      ${tile('DISK', homelabPct(m.disk_used_pct))}
+    </div>`);
+  if (o.docker) lines.push(row('DOCKER', `${o.docker.running}/${o.docker.total}`, stopped(o.docker)));
+  if (o.pm2) lines.push(row('PM2', `${o.pm2.online}/${o.pm2.total}`, stopped(o.pm2)));
+  if (o.pihole) {
+    const on = !!o.pihole.blocking;
+    lines.push(row('PIHOLE', fmtPct(o.pihole.blocked_pct), on ? 'BLOCKING ON' : 'BLOCKING OFF',
+      on ? null : HOMELAB_AMBER));
+  }
+  const svc = Array.isArray(o.services) ? o.services : [];
+  if (svc.length) {
+    lines.push(`<div class="wrow" style="gap:6px;flex-wrap:wrap">
+      <span class="wk" style="font-size:8.5px">SERVICES</span>
+      ${svc.slice(0, 7).map(s => `<span class="wrow" style="gap:3px">
+        <span class="dot${s.up ? '' : ' off'}"${s.up ? '' : ' style="background:var(--t-accent);box-shadow:none"'}></span>
+        <span class="wsub" style="font-size:9px${s.up ? '' : ';color:var(--t-accent)'}">${esc(s.name)}</span>
+        ${s.up ? '' : `<span class="wsub" style="font-size:8px">${Number(s.ms) || 0}ms</span>`}
+      </span>`).join('')}
+    </div>`);
+  }
+  const bks = Array.isArray(o.backups) ? o.backups : [];
+  if (bks.length) {
+    const stale = bks.some(b => Number(b.age_h) > 48);
+    lines.push(row('BACKUPS', '', bks.map(b => `${b.name} ${homelabAgeH(b.age_h)}`).join(' · '),
+      stale ? HOMELAB_AMBER : null));
+  }
+  return `${eyebrow(w)}<div class="wfill" style="gap:5px">${lines.join('')}</div>`;
+}
+
+function renderStatus(w, d) {
+  const o = d && typeof d === 'object' ? d : null;
+  if (!o) return emptyState(w, 'Status', 'status unavailable');
+  const st = o.status === 'ok' ? 'ok' : o.status === 'bad' ? 'bad' : 'warn';
+  const col = homelabStatusColor(st);
+  const count = Number(o.problems_count) || 0;
+  const mini = (k, v) => `<div class="wcol" style="gap:1px"><span class="wk" style="font-size:8px">${k}</span><span class="wstrong" style="font-size:12px">${esc(v)}</span></div>`;
+  return `${eyebrow(w)}
+    <div class="wrow" style="gap:7px">
+      <span class="dot${st === 'ok' ? '' : ' off'}"${st === 'ok' ? '' : ` style="background:${col};box-shadow:none"`}></span>
+      <span class="wstrong" style="font-size:13px">${esc(o.hostname || 'rig')}</span>
+      <span class="wsub" style="margin-left:auto;font-weight:700;color:${col}">${st === 'ok' ? 'OK' : `⚠ ${count || 1}`}</span>
+    </div>
+    <div class="wrow" style="gap:10px;margin-top:auto">
+      ${mini('TEMP', o.temp_c != null ? `${Math.round(Number(o.temp_c))}°` : '—')}
+      ${mini('CPU', homelabPct(o.cpu_pct))}
+      ${mini('RAM', homelabPct(o.mem_used_pct))}
+      ${mini('DISK', homelabPct(o.disk_used_pct))}
+    </div>`;
+}
+
 export function renderWidgetInner(w, data, tokens) {
   switch (w.type) {
     case 'connection': return renderConnection(w, data);
@@ -249,6 +342,8 @@ export function renderWidgetInner(w, data, tokens) {
     case 'notifications': return renderNotifications(w, data);
     case 'processes': return renderProcesses(w, data);
     case 'clock': return renderClock(w, tokens);
+    case 'homelab': return renderHomelab(w, data);
+    case 'status': return renderStatus(w, data);
     default: return `${eyebrow(w)}<div class="wval">?</div><div class="wsub">unsupported widget type</div>`;
   }
 }

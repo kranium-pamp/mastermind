@@ -28,3 +28,7 @@ android/build/
 
 # Task 3.11 — /app/latest release cache + repo override (runtime state)
 data/app/
+# Task 3.14 — Pi-hole API password (optional file alternative to PIHOLE_PASSWORD)
+data/pihole-password
+# test db snapshots (some tests copy the sqlite file before mutating)
+data/*.bak-*

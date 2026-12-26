@@ -185,8 +185,8 @@ async function main() {
   // --- 4) templates -------------------------------------------------------
   const tpls = await rest('rig', 'GET', '/templates');
   const list = tpls.json?.templates || [];
-  check('GET /templates: 3 templates system/media/control', tpls.status === 200 &&
-    ['system', 'media', 'control'].every(id => list.some(t => t.id === id)) && list.length === 3,
+  check('GET /templates: 4 templates system/media/control/homelab', tpls.status === 200 &&
+    ['system', 'media', 'control', 'homelab'].every(id => list.some(t => t.id === id)) && list.length === 4,
     { ids: list.map(t => t.id) });
   check('template shape: id/name/description/pages/widgets', list.length > 0 &&
     list.every(t => typeof t.name === 'string' && t.name.length > 0 &&
