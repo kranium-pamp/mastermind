@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Mastermind Studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B100E'/%3E%3Cpath d='M16 5l9 11-9 11-9-11z' fill='%23FF4D8F'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/studio/style.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="topbar" id="topbar" aria-label="Studio toolbar"></header>
+    <main class="workspace">
+      <aside class="pane palette" id="palette" aria-label="Widget palette"></aside>
+      <section class="stage" id="stage" aria-label="Phone preview"></section>
+      <aside class="pane inspector" id="inspector" aria-label="Inspector"></aside>
+    </main>
+    <div class="scrim" id="scrim" hidden></div>
+    <aside class="drawer" id="themeDrawer" aria-label="Theme editor" aria-hidden="true"></aside>
+    <div class="modal-root" id="modalRoot"></div>
+    <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+    <div class="boot" id="boot">
+      <div class="boot-mark">◆</div>
+      <div class="boot-text">Connecting to hub…</div>
+    </div>
+  </div>
+  <script src="/studio/vendor/js-yaml.min.js" defer></script>
+  <script type="module" src="/studio/app.js"></script>
+</body>
+</html>
