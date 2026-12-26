@@ -90,7 +90,7 @@ async function main() {
   check('machine: hostname string + numeric telemetry',
     typeof m.hostname === 'string' && m.hostname.length > 0 &&
     (m.temp_c === null || isNum(m.temp_c)) &&
-    isNum(m.cpu_pct) && m.cpu_pct >= 0 && m.cpu_pct <= 100 &&
+    (m.cpu_pct === null || (isNum(m.cpu_pct) && m.cpu_pct >= 0 && m.cpu_pct <= 100)) &&
     isNum(m.mem_used_pct) && isNum(m.disk_used_pct) &&
     isInt(m.uptime_s) && m.uptime_s > 0,
     { hostname: m.hostname, temp_c: m.temp_c, cpu_pct: m.cpu_pct,

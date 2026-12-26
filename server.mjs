@@ -2499,25 +2499,27 @@ function readOverrideList(path, key) {
   } catch { return null; }
 }
 
-// CPU% from os.cpus() tick deltas (first call approximates from loadavg).
-let homelabCpuPrev = null;
+// CPU% from os.cpus() tick deltas. The baseline is primed at module load, so
+// the first request measures a real window; a degenerate window → null
+// (never a loadavg guess — a wrong "100%" is worse than a dash).
+function homelabCpuTicks() {
+  let idle = 0, total = 0;
+  for (const c of (os.cpus() || [])) {
+    const t = c.times || {};
+    total += (t.user || 0) + (t.nice || 0) + (t.sys || 0) + (t.idle || 0) + (t.irq || 0);
+    idle += t.idle || 0;
+  }
+  return { idle, total };
+}
+let homelabCpuPrev = homelabCpuTicks();
 function homelabCpuPct() {
   try {
-    const cpus = os.cpus() || [];
-    if (!cpus.length) return null;
-    let idle = 0, total = 0;
-    for (const c of cpus) {
-      const t = c.times || {};
-      total += (t.user || 0) + (t.nice || 0) + (t.sys || 0) + (t.idle || 0) + (t.irq || 0);
-      idle += t.idle || 0;
-    }
+    const cur = homelabCpuTicks();
+    if (!cur.total) return null;
     const prev = homelabCpuPrev;
-    homelabCpuPrev = { idle, total };
-    if (!prev || total <= prev.total) {
-      const load = Math.min(1, os.loadavg()[0] / cpus.length);
-      return Math.round(load * 1000) / 10;
-    }
-    const dt = total - prev.total, di = idle - prev.idle;
+    homelabCpuPrev = cur;
+    if (!prev || cur.total <= prev.total) return null;
+    const dt = cur.total - prev.total, di = cur.idle - prev.idle;
     return Math.round((1 - di / dt) * 1000) / 10;
   } catch { return null; }
 }
