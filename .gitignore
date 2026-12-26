@@ -20,3 +20,8 @@ pki/*
 # decrypted CI cert bundle lands here at build time, never committed
 android/app/src/main/assets/mind-client.p12
 android/app/src/main/assets/mind-ca.crt
+
+# Gradle/Kotlin build caches
+android/.kotlin/
+android/app/build/
+android/build/

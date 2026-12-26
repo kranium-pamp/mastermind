@@ -127,6 +127,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.json.JSONArray
@@ -136,6 +137,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import me.kranium.mastermind.ui.*
 
 // Task 2.0b helpers — humanized file size + share-relative path joins.
 private fun humanSize(b: Long): String = when {
@@ -192,100 +194,8 @@ private val StateReconnecting = Color(0xFFFFB454)
 private val StateStopped = Color(0xFF8B938F)
 
 // --- Task 3.9 (v0.22.0): theme palettes --------------------------------------
-// Four coherent app-wide palettes, selected on the hub (PUT /settings/theme)
-// and cached locally so the first frame is already right. Every colour a
-// composable draws comes from the active palette — no hardcoded hex in the
-// renderers. Pb exposes the active palette as snapshot-backed getters, so a
-// palette change recomposes every reader automatically.
-private data class ThemePalette(
-    val id: String,
-    val name: String,
-    val blurb: String,
-    val bg: Color,
-    val card: Color,
-    val border: Color,
-    val track: Color,
-    val text: Color,
-    val muted: Color,
-    val accent: Color,
-    val cpu: Color,
-    val ram: Color,
-    val net: Color,
-    val disk: Color,
-    val green: Color,
-    val amber: Color,
-    val isLight: Boolean = false,
-    val onAccent: Color = Color(0xFFFFFFFF),
-    val gradientTop: Color? = null,
-    val gradientBottom: Color? = null,
-    val glass: Boolean = false,
-    val neo: Boolean = false,
-)
-
-private object ThemePalettes {
-    // PhoneBox — the v0.20 look: near-black green-tinted bg, hot pink accent.
-    val phonebox = ThemePalette(
-        id = "phonebox", name = "PhoneBox", blurb = "Near-black, hot pink",
-        bg = Color(0xFF0B100E), card = Color(0xFF161C19), border = Color(0xFF232B26),
-        track = Color(0xFF1F2723), text = Color(0xFFFFFFFF), muted = Color(0xFF8B938F),
-        accent = Color(0xFFFF4D8F), cpu = Color(0xFFFF4D8F), ram = Color(0xFFB79CFF),
-        net = Color(0xFF3DD6C6), disk = Color(0xFFA9C7FF),
-        green = Color(0xFF6EE7A0), amber = Color(0xFFFFB454),
-    )
-    // AMOLED — pure black, true-black cards, same pink accent.
-    val amoled = ThemePalette(
-        id = "amoled", name = "AMOLED", blurb = "True black, battery saver",
-        bg = Color(0xFF000000), card = Color(0xFF0A0A0A), border = Color(0xFF1E1E1E),
-        track = Color(0xFF151515), text = Color(0xFFFFFFFF), muted = Color(0xFF9A9AA0),
-        accent = Color(0xFFFF4D8F), cpu = Color(0xFFFF4D8F), ram = Color(0xFFB79CFF),
-        net = Color(0xFF3DD6C6), disk = Color(0xFFA9C7FF),
-        green = Color(0xFF6EE7A0), amber = Color(0xFFFFB454),
-    )
-    // Neumorphism — light soft-surface theme: same-colour cards lifted by soft
-    // dual shadows (dark below, white highlight border), blue accent, dark text.
-    val neumorphism = ThemePalette(
-        id = "neumorphism", name = "Neumorphism", blurb = "Soft light, blue accent",
-        bg = Color(0xFFE6E9EF), card = Color(0xFFE6E9EF), border = Color(0xFFFFFFFF),
-        track = Color(0xFFD5DAE3), text = Color(0xFF2A2F36), muted = Color(0xFF5F6673),
-        accent = Color(0xFF3B82F6), cpu = Color(0xFF3B82F6), ram = Color(0xFF7C3AED),
-        net = Color(0xFF0D9488), disk = Color(0xFF2563EB),
-        green = Color(0xFF16A34A), amber = Color(0xFFB45309),
-        isLight = true, onAccent = Color(0xFFFFFFFF), neo = true,
-    )
-    // Depth — deep navy vertical gradient with translucent glass cards.
-    val depth = ThemePalette(
-        id = "depth", name = "Depth", blurb = "Navy gradient, glass cards",
-        bg = Color(0xFF0A1224), card = Color(0x14FFFFFF), border = Color(0x24FFFFFF),
-        track = Color(0x1FFFFFFF), text = Color(0xFFF8FAFC), muted = Color(0xFF94A3B8),
-        accent = Color(0xFF22D3EE), cpu = Color(0xFF22D3EE), ram = Color(0xFFA78BFA),
-        net = Color(0xFF34D399), disk = Color(0xFF60A5FA),
-        green = Color(0xFF34D399), amber = Color(0xFFFBBF24),
-        gradientTop = Color(0xFF0A1224), gradientBottom = Color(0xFF0F1B33), glass = true,
-    )
-    val all = listOf(phonebox, amoled, neumorphism, depth)
-    fun byId(id: String?): ThemePalette = all.firstOrNull { it.id == id } ?: phonebox
-}
-
-private object Pb {
-    private var pal by mutableStateOf(ThemePalettes.phonebox)
-    fun apply(p: ThemePalette) { pal = p }
-    val Palette get() = pal
-    val Bg get() = pal.bg
-    val Card get() = pal.card
-    val Border get() = pal.border
-    val Track get() = pal.track
-    val Muted get() = pal.muted
-    val Text get() = pal.text
-    val Pink get() = pal.accent
-    val Teal get() = pal.net
-    val Green get() = pal.green
-    val Lavender get() = pal.ram
-    val Amber get() = pal.amber
-    val Blue get() = pal.disk
-    val OnAccent get() = pal.onAccent
-    val Neo get() = pal.neo
-    val Glass get() = pal.glass
-}
+// The four palettes + the Pb accessor now live in ui/Kranium.kt (v0.23.0) so
+// the kit and the app share one source of truth. `Pb` is imported above.
 
 private fun schemeFor(p: ThemePalette) = if (p.isLight) lightColorScheme(
     primary = p.accent,
@@ -343,70 +253,10 @@ private fun MastermindTheme(palette: ThemePalette = ThemePalettes.byId(null), co
 }
 
 // --- Task 3.7 (v0.20.0): PhoneBox primitives ---------------------------------
-// Eyebrow: uppercase bold italic, 11sp, 0.1em tracking, pink by default.
-@Composable
-private fun Eyebrow(text: String, color: Color = Pb.Pink, modifier: Modifier = Modifier) {
-    Text(
-        text.uppercase(Locale.US),
-        modifier = modifier,
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontWeight = FontWeight.Bold,
-            fontStyle = FontStyle.Italic,
-            letterSpacing = 1.1.sp,
-            fontSize = 11.sp
-        ),
-        color = color,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis
-    )
-}
+// v0.23.0: Eyebrow, PillBar, LetterAvatar and Sparkline moved to the Kranium
+// kit (ui/Kranium.kt) and are imported above.
 
-// Thin 4dp pill progress bar on a #1F2723 track.
-@Composable
-private fun PillBar(frac: Float, color: Color, modifier: Modifier = Modifier, height: Dp = 4.dp) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(height)
-            .clip(RoundedCornerShape(999.dp))
-            .background(Pb.Track)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(frac.coerceIn(0f, 1f))
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(999.dp))
-                .background(color)
-        )
-    }
-}
-
-// 32dp letter-avatar circle with a pastel color hashed from the name.
-private val AvatarPalette = listOf(
-    Color(0xFFA8E6CF), Color(0xFFFFD3B6), Color(0xFFB5D6FF), Color(0xFFE0C3FC),
-    Color(0xFFFFF3B0), Color(0xFFB2F7EF), Color(0xFFFFC9DE), Color(0xFFC7F0BD)
-)
-private fun avatarColor(name: String): Color {
-    var h = 0
-    for (c in name) h = (h * 31 + c.code) and 0x7FFFFFFF
-    return AvatarPalette[h % AvatarPalette.size]
-}
-@Composable
-private fun LetterAvatar(name: String, size: Dp = 32.dp) {
-    Box(
-        modifier = Modifier.size(size).clip(CircleShape).background(avatarColor(name)),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            name.trim().take(1).uppercase(Locale.US).ifBlank { "?" },
-            color = Color(0xFF0B100E),
-            fontWeight = FontWeight.Bold,
-            fontSize = (size.value * 0.45f).sp
-        )
-    }
-}
-
-// Segmented pill toggle (CPU | RAM): light active pill on a dark track.
+// Segmented pill toggle (CPU | RAM) — thin wrapper over the kit component.
 @Composable
 private fun SegmentedToggle(
     left: String,
@@ -414,33 +264,11 @@ private fun SegmentedToggle(
     leftSelected: Boolean,
     onSelect: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(Pb.Track)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        for ((label, sel) in listOf(left to leftSelected, right to !leftSelected)) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (sel) Pb.Text else Color.Transparent)
-                    .clickable { onSelect(label == left) }
-                    .padding(horizontal = 14.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    label.uppercase(Locale.US),
-                    color = if (sel) Pb.Bg else Pb.Muted,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    letterSpacing = 1.sp
-                )
-            }
-        }
-    }
+    KraniumSegmented(
+        options = listOf(left, right),
+        selected = if (leftSelected) 0 else 1,
+        onSelect = { onSelect(it == 0) }
+    )
 }
 
 // Label + right-aligned bold value + thin colored bar (MEMORY rows).
@@ -517,30 +345,9 @@ private fun SectionCard(
     admin: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(20.dp)
-    Card(
-        modifier = Modifier.fillMaxWidth().then(
-            if (Pb.Neo) Modifier.shadow(
-                8.dp, shape, clip = false,
-                ambientColor = Color(0x33202A3A), spotColor = Color(0x44202A3A)
-            ) else Modifier
-        ),
-        shape = shape,
-        border = BorderStroke(1.dp, if (Pb.Neo) Color(0xCCFFFFFF) else Pb.Border),
-        colors = CardDefaults.cardColors(
-            containerColor = if (admin) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.surface,
-            contentColor = if (admin) MaterialTheme.colorScheme.onSurfaceVariant
-            else MaterialTheme.colorScheme.onSurface
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (admin) 0.dp else 1.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            content = content
-        )
-    }
+    // v0.23.0: glass card from the Kranium kit (neumorphism keeps soft shadows
+    // via the palette flag inside GlassCard).
+    GlassCard(accent = if (admin) Pb.Pink else null, content = content)
 }
 
 @Composable
@@ -577,57 +384,13 @@ private enum class NavTab(val label: String, val glyph: String) {
 
 @Composable
 private fun BottomPillNav(selected: NavTab, onSelect: (NavTab) -> Unit) {
-    // v0.20.0: PhoneBox-style pill bar — dark pill, pink-tinted active pill
-    // with a page-dot under the label.
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .then(
-                if (Pb.Neo) Modifier.shadow(
-                    8.dp, RoundedCornerShape(999.dp), clip = false,
-                    ambientColor = Color(0x33202A3A), spotColor = Color(0x44202A3A)
-                ) else Modifier
-            )
-            .clip(RoundedCornerShape(999.dp))
-            .background(Pb.Card)
-            .border(1.dp, Pb.Border, RoundedCornerShape(999.dp))
-            .padding(6.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        for (t in NavTab.entries) {
-            val sel = t == selected
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (sel) Pb.Pink.copy(alpha = 0.16f) else Color.Transparent)
-                    .clickable { onSelect(t) }
-                    .padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    t.glyph,
-                    fontSize = 16.sp,
-                    color = if (sel) Pb.Pink else Pb.Muted
-                )
-                Text(
-                    t.label,
-                    fontSize = 10.sp,
-                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                    color = if (sel) Pb.Pink else Pb.Muted
-                )
-                Box(
-                    Modifier
-                        .size(4.dp)
-                        .clip(CircleShape)
-                        .background(if (sel) Pb.Pink else Color.Transparent)
-                )
-            }
-        }
-    }
+    // v0.23.0: the floating glass pill nav lives in the Kranium kit.
+    val items = NavTab.entries.map { NavItem(it.label, it.glyph) }
+    KraniumNav(
+        items = items,
+        selected = NavTab.entries.indexOf(selected),
+        onSelect = { i -> onSelect(NavTab.entries[i]) }
+    )
 }
 
 // Task 3.9: PhoneBox-style page indicator — active page is a glowing accent
@@ -700,17 +463,9 @@ class MainActivity : ComponentActivity() {
                 // gesture/nav bars (the pill nav sits inside it too).
                 // Depth palette paints a vertical navy gradient behind
                 // translucent glass cards; other palettes paint their bg.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (pal.gradientTop != null) Modifier.background(
-                                Brush.verticalGradient(
-                                    listOf(pal.gradientTop, pal.gradientBottom ?: pal.bg)
-                                )
-                            ) else Modifier.background(pal.bg)
-                        )
-                ) {
+                // v0.23.0: GlassSurface paints the dark canvas + two soft
+                // radial glows (depth keeps its navy gradient under them).
+                GlassSurface(modifier = Modifier.fillMaxSize()) {
                     Surface(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1532,25 +1287,21 @@ fun ConfigScreen(
                     )
                 }
 
-                // --- Task 3.6 panel editor (admin only, can_enroll) --------
+                // --- Task 3.10: HA-style in-place edit mode (can_enroll) ---
                 if (showPanelEdit) {
-                    PanelEditorOverlay(
+                    PanelEditOverlay(
                         widgets = widgets,
                         types = widgetTypes,
                         pages = pages,
                         templates = templates,
                         startPageId = pages.getOrNull(panelPager.currentPage)?.id ?: 0,
                         msg = widgetsMsg,
-                        onBack = { showPanelEdit = false; widgetsMsg = null },
-                        onMove = { w, d -> widgetMove(w, d) },
-                        onToggle = { w -> widgetToggle(w) },
-                        onRemove = { w -> widgetRemove(w) },
-                        onAdd = { t, pageId -> widgetAdd(t, pageId) },
-                        onSetColor = { w, color -> widgetSetColor(w, color) },
-                        onAddPage = { name -> pageAdd(name, "") },
-                        onRenamePage = { p, name -> pageRename(p, name, p.icon) },
-                        onDeletePage = { p -> pageDelete(p) },
-                        onApplyTemplate = { id, mode -> applyTemplate(id, mode) }
+                        onApplyTemplate = { id, mode -> applyTemplate(id, mode) },
+                        onClose = { changed ->
+                            showPanelEdit = false
+                            widgetsMsg = null
+                            if (changed) refreshPanel()
+                        }
                     )
                 }
 
@@ -1563,61 +1314,65 @@ fun ConfigScreen(
                     val merged = (live + (notifs ?: emptyList()))
                         .distinctBy { "${it.ts}|${it.app}|${it.title}" }
                         .sortedByDescending { it.ts }
-                    AlertDialog(
-                        onDismissRequest = { showNotifs = false },
-                        title = { Text("Notifications") },
-                        text = {
-                            Column(
-                                modifier = Modifier.heightIn(max = 440.dp)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (notifs == null) LoadingRow("loading…")
-                                if (merged.isEmpty() && notifs != null) {
+                    KraniumDialog(
+                        onDismiss = { showNotifs = false },
+                        title = "Notifications",
+                        actions = {
+                            KraniumButton(
+                                text = "Refresh",
+                                onClick = { notifMsg = null; refreshNotifs() },
+                                kind = KraniumButtonKind.OUTLINE
+                            )
+                            KraniumButton(
+                                text = "Close",
+                                onClick = { showNotifs = false }
+                            )
+                        }
+                    ) {
+                        Column(
+                            modifier = Modifier.heightIn(max = 440.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (notifs == null) LoadingRow("loading…")
+                            if (merged.isEmpty() && notifs != null) {
+                                Text(
+                                    "No mirrored notifications yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Pb.Muted
+                                )
+                            }
+                            for (n in merged) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        "No mirrored notifications yet.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        n.title.ifBlank { n.app },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = Pb.Text,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                }
-                                for (n in merged) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    if (n.text.isNotBlank()) {
                                         Text(
-                                            n.title.ifBlank { n.app },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 2,
+                                            n.text,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Pb.Muted,
+                                            maxLines = 3,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (n.text.isNotBlank()) {
-                                            Text(
-                                                n.text,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 3,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            "${n.app} · ${n.from}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
                                     }
-                                    HorizontalDivider(
-                                        thickness = 1.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant
+                                    Text(
+                                        "${n.app} · ${n.from}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Pb.Muted
                                     )
                                 }
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = Color.White.copy(alpha = 0.08f)
+                                )
                             }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { notifMsg = null; refreshNotifs() }) {
-                                Text("Refresh")
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showNotifs = false }) { Text("Close") }
                         }
-                    )
+                    }
                 }
             }
 
@@ -2206,6 +1961,27 @@ private fun ActionEditorDialog(
 // payload (GET /widgets/data, 5s cache); this page renders rounded cards in a
 // 2-column grid. `wide` cards span both columns; sm/md are half width. Tap
 // targets: fleet→PEERS, clip→CLIPS, notifications→sheet, media→transport.
+// Task 3.10: long-press without consuming the down/up — children (scroll,
+// card taps) keep working, and a drag cancels the long press. Used on the
+// panel grid to enter edit mode (the header pencil chip is the other path).
+private fun Modifier.onLongPressGrid(onLongPress: () -> Unit): Modifier = pointerInput(onLongPress) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        val cancelled = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            while (true) {
+                val ev = awaitPointerEvent()
+                if (ev.changes.all { !it.pressed }) return@withTimeoutOrNull true
+                if (ev.changes.any {
+                        (it.position - it.previousPosition).getDistance() >
+                            viewConfiguration.touchSlop
+                    }) return@withTimeoutOrNull true
+            }
+            @Suppress("UNREACHABLE_CODE") true
+        }
+        if (cancelled == null) onLongPress()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PanelPage(
@@ -2251,7 +2027,9 @@ private fun PanelPage(
         ) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(
+                    if (canEnroll) Modifier.onLongPressGrid(onEditPanel) else Modifier
+                ),
                 contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -2386,11 +2164,11 @@ private fun PanelHero(
                 modifier = Modifier.clickable(onClick = onOpenNotifs).padding(2.dp)
             )
             if (canEnroll) {
-                Text(
-                    "⋮",
-                    fontSize = 18.sp,
-                    color = Pb.Muted,
-                    modifier = Modifier.clickable(onClick = onEditPanel).padding(2.dp)
+                KraniumChip(
+                    text = "Edit",
+                    icon = "✎",
+                    selected = false,
+                    onClick = onEditPanel
                 )
             }
         }
@@ -2425,14 +2203,9 @@ private fun PanelHero(
 @Composable
 private fun UpdateBanner(info: UpdateChecker.UpdateInfo) {
     val ctx = LocalContext.current
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer
-        )
-    ) {
+    GlassCard(accent = Pb.Amber) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -2440,19 +2213,22 @@ private fun UpdateBanner(info: UpdateChecker.UpdateInfo) {
                 Text(
                     "Update available: v${info.version}",
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                    color = Pb.Text
                 )
                 Text(
                     "installed: v${UpdateChecker.installedVersion(ctx)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                    color = Pb.Muted
                 )
             }
-            FilledTonalButton(onClick = {
-                UpdateChecker.latest = info
-                UpdateChecker.startDownload(ctx, info.apkUrl)
-                Toast.makeText(ctx, "downloading update…", Toast.LENGTH_SHORT).show()
-            }) { Text("Install") }
+            KraniumButton(
+                text = "Install",
+                onClick = {
+                    UpdateChecker.latest = info
+                    UpdateChecker.startDownload(ctx, info.apkUrl)
+                    Toast.makeText(ctx, "downloading update…", Toast.LENGTH_SHORT).show()
+                }
+            )
         }
     }
 }
@@ -2468,33 +2244,17 @@ private fun WidgetCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(20.dp)
-    val base = Modifier.fillMaxWidth().heightIn(min = 104.dp)
-    val mod = base
-        .then(
-            if (Pb.Neo) Modifier.shadow(
-                10.dp, shape, clip = false,
-                ambientColor = Color(0x40202A3A), spotColor = Color(0x55202A3A)
-            ) else Modifier
-        )
-        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-    Card(
-        modifier = mod,
-        shape = shape,
-        border = BorderStroke(1.dp, if (Pb.Neo) Color(0xCCFFFFFF) else Pb.Border),
-        colors = CardDefaults.cardColors(
-            containerColor = Pb.Card,
-            contentColor = Pb.Text
-        )
+    // v0.23.0: every panel card is a Kranium GlassCard — frosted gradient,
+    // hairline border, top highlight and an accent corner glow (the widget's
+    // config.color). Neumorphism swaps to the soft-shadow variant.
+    GlassCard(
+        modifier = Modifier.heightIn(min = 104.dp),
+        accent = accent,
+        onClick = onClick
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val icon = w.config.optString("icon").takeIf { it.isNotBlank() }
-            Eyebrow(if (icon != null) "$icon ${w.title}" else w.title, color = accent)
-            content()
-        }
+        val icon = w.config.optString("icon").takeIf { it.isNotBlank() }
+        Eyebrow(if (icon != null) "$icon ${w.title}" else w.title, color = accent)
+        content()
     }
 }
 
@@ -2512,50 +2272,7 @@ private fun parseHexColor(s: String?): Color? {
     return Color(0xFF000000L or v)
 }
 
-// Task 3.9: sparkline — smooth cubic line + gradient fill, no axes. Used for
-// system memory and processes total-CPU history (last 30 samples ~2.5 min).
-@Composable
-private fun Sparkline(values: List<Float>, color: Color, modifier: Modifier = Modifier) {
-    if (values.size < 2) return
-    Canvas(modifier = modifier.fillMaxWidth().height(36.dp)) {
-        val maxV = values.maxOrNull() ?: 1f
-        val minV = values.minOrNull() ?: 0f
-        val span = (maxV - minV).coerceAtLeast(0.0001f)
-        val w = size.width
-        val h = size.height
-        val pts = values.mapIndexed { i, v ->
-            val x = w * i / (values.size - 1).toFloat()
-            val y = h - (h * 0.86f) * ((v - minV) / span) - h * 0.07f
-            Offset(x, y)
-        }
-        val line = Path().apply {
-            moveTo(pts[0].x, pts[0].y)
-            for (i in 1 until pts.size) {
-                val prev = pts[i - 1]
-                val cur = pts[i]
-                val midX = (prev.x + cur.x) / 2f
-                cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
-            }
-        }
-        val fill = Path().apply {
-            addPath(line)
-            lineTo(pts.last().x, h)
-            lineTo(pts.first().x, h)
-            close()
-        }
-        drawPath(
-            fill,
-            Brush.verticalGradient(
-                listOf(color.copy(alpha = 0.34f), color.copy(alpha = 0.0f)),
-                startY = 0f, endY = h
-            )
-        )
-        drawPath(
-            line, color,
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-    }
-}
+// Task 3.9: sparkline — now in the Kranium kit (gradient fill + last dot).
 
 // JSON numeric array → List<Float> for the sparklines.
 private fun jsonFloats(arr: JSONArray?): List<Float> {
@@ -2656,44 +2373,32 @@ private fun WidgetBody(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // v0.20.0: pill buttons — dark track, white label; destructive
-                    // gets a pink tint instead of the old outline.
-                    Button(
+                    // v0.23.0: KraniumButton pills — destructive gets the pink
+                    // tint, the rest are glass outline pills.
+                    KraniumButton(
+                        text = (if (a.destructive) "⚠ " else "") + a.label,
                         onClick = { onRunAction(a) },
                         modifier = Modifier.weight(1f).heightIn(min = 40.dp),
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        colors = if (a.destructive) ButtonDefaults.buttonColors(
-                            containerColor = Pb.Pink.copy(alpha = 0.18f),
-                            contentColor = Pb.Pink
-                        ) else ButtonDefaults.buttonColors(
-                            containerColor = Pb.Track,
-                            contentColor = Pb.Text
-                        )
-                    ) {
-                        Text(
-                            (if (a.destructive) "⚠ " else "") + a.label,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                        kind = if (a.destructive) KraniumButtonKind.OUTLINE
+                        else KraniumButtonKind.OUTLINE,
+                        destructive = a.destructive
+                    )
                     if (canEnroll) {
-                        TextButton(
+                        KraniumIconButton(
+                            glyph = "✎",
                             onClick = { onEditAction(a) },
-                            contentPadding = PaddingValues(4.dp),
-                            modifier = Modifier.heightIn(min = 40.dp),
-                            colors = ButtonDefaults.textButtonColors(contentColor = Pb.Muted)
-                        ) { Text("✎") }
+                            tint = Pb.Muted
+                        )
                     }
                 }
             }
             if (canEnroll) {
-                TextButton(
+                KraniumButton(
+                    text = "New action",
+                    leading = "＋",
                     onClick = onNewAction,
-                    modifier = Modifier.heightIn(min = 40.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = Pb.Pink)
-                ) { Text("＋ New action") }
+                    kind = KraniumButtonKind.OUTLINE
+                )
             }
             actionsMsg?.let {
                 Text(
@@ -3270,473 +2975,76 @@ private fun ApprovalOverlay(
         modifier = Modifier.fillMaxSize().background(Color(0xCC000000)).padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    if (queued > 1) "AI APPROVAL · ${queued - 1} QUEUED" else "AI APPROVAL",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                    fontStyle = FontStyle.Italic
-                )
-                if (high) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            "HIGH RISK — auto-deny in ${remaining}s",
-                            modifier = Modifier.padding(10.dp),
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Text(req.project, style = MaterialTheme.typography.titleMedium)
-                Text(req.tool, style = MaterialTheme.typography.titleSmall)
-                if (req.detail.isNotBlank()) {
+        GlassCard(accent = if (high) Color(0xFFFF6B7A) else Pb.Pink) {
+            Text(
+                if (queued > 1) "AI APPROVAL · ${queued - 1} QUEUED" else "AI APPROVAL",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (high) Color(0xFFFF6B7A) else Pb.Pink,
+                fontWeight = FontWeight.Bold,
+                fontStyle = FontStyle.Italic
+            )
+            if (high) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFFFF6B7A).copy(alpha = 0.16f))
+                        .border(1.dp, Color(0xFFFF6B7A).copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                ) {
                     Text(
-                        req.detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())
+                        "HIGH RISK — auto-deny in ${remaining}s",
+                        modifier = Modifier.padding(10.dp),
+                        color = Color(0xFFFFDAD6),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
                     )
                 }
-                Text(
-                    "${req.source} · awaiting your decision",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { onDecide("deny") },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) { Text("Deny") }
-                    Button(
-                        onClick = {
-                            if (high && !armed) armed = true else onDecide("allow")
-                        },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) { Text(if (high && armed) "Confirm" else "Allow") }
-                }
-                if (high) {
-                    Text(
-                        if (armed) "Tap Confirm to allow this high-risk action."
-                        else "High-risk Allow requires a second tap.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
-                    onClick = { onDecide("always") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) { Text("Always allow") }
             }
-        }
-    }
-}
-
-@Composable
-private fun PanelEditorOverlay(
-    widgets: List<Widgets.Widget>?,
-    types: List<Widgets.Type>,
-    pages: List<Dash.Page>,
-    templates: List<Dash.Template>,
-    startPageId: Int,
-    msg: String?,
-    onBack: () -> Unit,
-    onMove: (Widgets.Widget, Int) -> Unit,
-    onToggle: (Widgets.Widget) -> Unit,
-    onRemove: (Widgets.Widget) -> Unit,
-    onAdd: (String, Int) -> Unit,
-    onSetColor: (Widgets.Widget, String?) -> Unit,
-    onAddPage: (String) -> Unit,
-    onRenamePage: (Dash.Page, String) -> Unit,
-    onDeletePage: (Dash.Page) -> Unit,
-    onApplyTemplate: (String, String) -> Unit,
-) {
-    // Task 3.8: filter the add-widget catalog by name/description/requires.
-    // Task 3.9 (v0.22.0): the editor edits ONE page at a time (chips switch),
-    // has page add/rename/delete, per-widget colour swatches and templates.
-    var filter by remember { mutableStateOf("") }
-    var curPage by remember { mutableStateOf(startPageId) }
-    var showTemplates by remember { mutableStateOf(false) }
-    var confirmTpl by remember { mutableStateOf<Pair<Dash.Template, String>?>(null) }
-    var pageDialog by remember { mutableStateOf<String?>(null) } // "new" | "rename"
-    var pageName by remember { mutableStateOf("") }
-    val cur = pages.firstOrNull { it.id == curPage } ?: pages.firstOrNull()
-
-    // Follow page deletions / template replaces.
-    LaunchedEffect(pages) {
-        if (pages.isNotEmpty() && pages.none { it.id == curPage }) curPage = pages.first().id
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TextButton(onClick = onBack) { Text("◂ Back") }
+            Text(req.project, style = MaterialTheme.typography.titleMedium, color = Pb.Text)
+            Text(req.tool, style = MaterialTheme.typography.titleSmall, color = Pb.Text)
+            if (req.detail.isNotBlank()) {
                 Text(
-                    "Edit panel",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                TextButton(onClick = { showTemplates = !showTemplates }) {
-                    Text(if (showTemplates) "Close templates" else "Templates")
-                }
-            }
-            msg?.let {
-                Text(
-                    it,
+                    req.detail,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.fillMaxWidth()
+                    color = Pb.Muted,
+                    modifier = Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())
                 )
             }
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // --- Templates -------------------------------------------
-                if (showTemplates) {
-                    item(key = "hdr-tpl") { SectionHeader("Templates") }
-                    if (templates.isEmpty()) {
-                        item(key = "tpl-empty") { EmptyRow("Templates unavailable — is the hub reachable?") }
-                    }
-                    for (t in templates) {
-                        item(key = "tpl-${t.id}") {
-                            SectionCard {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(t.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        t.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        "pages: ${t.pages.joinToString(", ")} · widgets: ${t.widgets.joinToString(", ")}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(
-                                        onClick = { confirmTpl = t to "append" },
-                                        modifier = Modifier.heightIn(min = 40.dp)
-                                    ) { Text("Append") }
-                                    TextButton(
-                                        onClick = { confirmTpl = t to "replace" },
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                        colors = ButtonDefaults.textButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.error
-                                        )
-                                    ) { Text("Replace") }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // --- Pages -------------------------------------------------
-                item(key = "hdr-pages") { SectionHeader("Pages") }
-                item(key = "pages-row") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        for (p in pages) {
-                            val sel = p.id == cur?.id
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (sel) Pb.Pink.copy(alpha = 0.16f) else Pb.Track)
-                                    .border(
-                                        1.dp,
-                                        if (sel) Pb.Pink else Pb.Border,
-                                        RoundedCornerShape(999.dp)
-                                    )
-                                    .clickable { curPage = p.id }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (p.icon.isNotBlank()) {
-                                    Text(p.icon, fontSize = 13.sp, color = if (sel) Pb.Pink else Pb.Muted)
-                                }
-                                Text(
-                                    p.name,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (sel) Pb.Pink else Pb.Text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-                item(key = "pages-actions") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = { pageDialog = "new"; pageName = "" },
-                            modifier = Modifier.heightIn(min = 40.dp)
-                        ) { Text("＋ Page") }
-                        TextButton(
-                            enabled = cur != null,
-                            onClick = { pageDialog = "rename"; pageName = cur?.name ?: "" },
-                            modifier = Modifier.heightIn(min = 40.dp)
-                        ) { Text("Rename") }
-                        TextButton(
-                            enabled = cur != null && pages.size > 1,
-                            onClick = { cur?.let { onDeletePage(it) } },
-                            modifier = Modifier.heightIn(min = 40.dp),
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            )
-                        ) { Text("Delete") }
-                    }
-                }
-
-                // --- Widgets on the current page ---------------------------
-                item(key = "hdr-widgets") {
-                    SectionHeader("Widgets · ${cur?.name ?: "Page"}")
-                }
-                val list = widgets?.filter { it.page == (cur?.id ?: 0) }
-                when {
-                    widgets == null -> item(key = "w-loading") { LoadingRow("loading…") }
-                    list.isNullOrEmpty() -> item(key = "w-empty") { EmptyRow("No widgets on this page yet.") }
-                    else -> for (w in list) {
-                        item(key = "w-${w.id}") {
-                            SectionCard {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        val icon = w.config.optString("icon").takeIf { it.isNotBlank() }
-                                        Text(
-                                            (if (icon != null) "$icon " else "") + w.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            "${w.type} · ${w.size} · ${if (w.enabled) "on" else "off"}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = { onMove(w, -1) },
-                                        contentPadding = PaddingValues(4.dp),
-                                        modifier = Modifier.heightIn(min = 40.dp)
-                                    ) { Text("↑") }
-                                    TextButton(
-                                        onClick = { onMove(w, 1) },
-                                        contentPadding = PaddingValues(4.dp),
-                                        modifier = Modifier.heightIn(min = 40.dp)
-                                    ) { Text("↓") }
-                                    TextButton(
-                                        onClick = { onToggle(w) },
-                                        contentPadding = PaddingValues(4.dp),
-                                        modifier = Modifier.heightIn(min = 40.dp)
-                                    ) { Text(if (w.enabled) "Off" else "On") }
-                                    TextButton(
-                                        onClick = { onRemove(w) },
-                                        contentPadding = PaddingValues(4.dp),
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                        colors = ButtonDefaults.textButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.error
-                                        )
-                                    ) { Text("✕") }
-                                }
-                                // Colour swatches: none + 8 presets; the hub
-                                // validates ^#[0-9a-fA-F]{6}$ on write.
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "COLOUR",
-                                        fontSize = 10.sp,
-                                        letterSpacing = 1.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    val curColor = w.config.optString("color").takeIf { it.isNotBlank() }
-                                    // none
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(Pb.Track)
-                                            .border(
-                                                2.dp,
-                                                if (curColor == null) Pb.Pink else Pb.Border,
-                                                CircleShape
-                                            )
-                                            .clickable { onSetColor(w, null) },
-                                        contentAlignment = Alignment.Center
-                                    ) { Text("∅", fontSize = 11.sp, color = Pb.Muted) }
-                                    for (hex in WIDGET_SWATCHES) {
-                                        val col = parseHexColor(hex) ?: continue
-                                        Box(
-                                            modifier = Modifier
-                                                .size(24.dp)
-                                                .clip(CircleShape)
-                                                .background(col)
-                                                .border(
-                                                    2.dp,
-                                                    if (curColor.equals(hex, ignoreCase = true)) Pb.Text
-                                                    else Color.Transparent,
-                                                    CircleShape
-                                                )
-                                                .clickable { onSetColor(w, hex) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // --- Add widget (catalog, filtered) ------------------------
-                item(key = "hdr-add") { SectionHeader("Add widget · ${cur?.name ?: "Page"}") }
-                item(key = "add-filter") {
-                    OutlinedTextField(
-                        value = filter,
-                        onValueChange = { filter = it },
-                        label = { Text("Filter widgets") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                val q = filter.trim().lowercase()
-                val shown = if (q.isEmpty()) types else types.filter { t ->
-                    t.name.lowercase().contains(q) || t.type.lowercase().contains(q) ||
-                        t.description.lowercase().contains(q) ||
-                        t.requires.lowercase().contains(q)
-                }
-                if (shown.isEmpty()) {
-                    item(key = "t-none") { EmptyRow("No widget matches \"${filter.trim()}\".") }
-                }
-                for (t in shown) {
-                    item(key = "t-${t.type}") {
-                        SectionCard {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(t.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        t.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (t.requires.isNotBlank()) {
-                                        Text(
-                                            t.requires,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                                TextButton(
-                                    onClick = { onAdd(t.type, cur?.id ?: 0) },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) { Text("＋ Add") }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // --- page add / rename dialog ------------------------------------------
-    if (pageDialog != null) {
-        AlertDialog(
-            onDismissRequest = { pageDialog = null },
-            title = { Text(if (pageDialog == "new") "New page" else "Rename page") },
-            text = {
-                OutlinedTextField(
-                    value = pageName,
-                    onValueChange = { pageName = it },
-                    label = { Text("Page name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+            Text(
+                "${req.source} · awaiting your decision",
+                style = MaterialTheme.typography.labelSmall,
+                color = Pb.Muted
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KraniumButton(
+                    text = "Deny",
+                    onClick = { onDecide("deny") },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    kind = KraniumButtonKind.OUTLINE
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = pageName.trim().isNotEmpty(),
+                KraniumButton(
+                    text = if (high && armed) "Confirm" else "Allow",
                     onClick = {
-                        val n = pageName.trim()
-                        if (pageDialog == "new") onAddPage(n)
-                        else cur?.let { onRenamePage(it, n) }
-                        pageDialog = null
-                    }
-                ) { Text(if (pageDialog == "new") "Create" else "Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pageDialog = null }) { Text("Cancel") }
-            }
-        )
-    }
-
-    // --- template apply confirm ---------------------------------------------
-    confirmTpl?.let { (tpl, mode) ->
-        AlertDialog(
-            onDismissRequest = { confirmTpl = null },
-            title = { Text("Apply ${tpl.name}?") },
-            text = {
-                Text(
-                    if (mode == "replace")
-                        "Replace removes every current page and widget, then inserts ${tpl.pages.joinToString(", ")} with ${tpl.widgets.size} widgets."
-                    else
-                        "Append adds a new ${tpl.pages.joinToString(", ")} page with ${tpl.widgets.size} widgets after your existing pages."
+                        if (high && !armed) armed = true else onDecide("allow")
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onApplyTemplate(tpl.id, mode)
-                    confirmTpl = null
-                    showTemplates = false
-                }) { Text(if (mode == "replace") "Replace" else "Append") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmTpl = null }) { Text("Cancel") }
             }
-        )
+            if (high) {
+                Text(
+                    if (armed) "Tap Confirm to allow this high-risk action."
+                    else "High-risk Allow requires a second tap.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Pb.Muted
+                )
+            }
+            KraniumButton(
+                text = "Always allow",
+                onClick = { onDecide("always") },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                kind = KraniumButtonKind.OUTLINE
+            )
+        }
     }
 }
 
@@ -4972,7 +4280,7 @@ private fun SettingsPage(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            // Mini preview: bg + card chip + accent dot.
+                            // Mini preview: bg + glass card chip + accent dot.
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -4991,8 +4299,16 @@ private fun SettingsPage(
                                         .fillMaxWidth()
                                         .height(18.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(p.card)
-                                        .border(1.dp, p.border, RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (p.neo) Brush.verticalGradient(listOf(p.card, p.card))
+                                            else Brush.verticalGradient(
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.065f),
+                                                    Color.White.copy(alpha = 0.03f)
+                                                )
+                                            )
+                                        )
+                                        .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(6.dp))
                                 )
                                 Box(
                                     modifier = Modifier
@@ -5080,7 +4396,7 @@ private fun SettingsPage(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Switch(
+                                    KraniumSwitch(
                                         checked = d.canEnroll,
                                         onCheckedChange = { allow -> onEnrollFlag(d.id, allow) }
                                     )
@@ -5128,7 +4444,7 @@ private fun SettingsPage(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Switch(
+                                    KraniumSwitch(
                                         checked = denied,
                                         onCheckedChange = { deny -> onDeny(deviceId, other.id, deny) }
                                     )
@@ -5147,18 +4463,18 @@ private fun SettingsPage(
                     // on the hub (gates destructive presets aimed at
                     // THIS device too).
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            onClick = onSetPin
-                        ) { Text(if (hasLocalPin) "Change PIN" else "Set PIN") }
+                        KraniumButton(
+                            text = if (hasLocalPin) "Change PIN" else "Set PIN",
+                            onClick = onSetPin,
+                            kind = KraniumButtonKind.OUTLINE
+                        )
                         if (hasLocalPin) {
-                            OutlinedButton(
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
-                                ),
-                                onClick = onClearPin
-                            ) { Text("Clear PIN") }
+                            KraniumButton(
+                                text = "Clear PIN",
+                                onClick = onClearPin,
+                                destructive = true,
+                                kind = KraniumButtonKind.OUTLINE
+                            )
                         }
                     }
                 }
@@ -5178,16 +4494,18 @@ private fun SettingsPage(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (canEnroll != false) {
-                        OutlinedButton(
+                        KraniumButton(
+                            text = "Enroll new device",
+                            onClick = onShowEnroll,
                             enabled = ready && canEnroll != false,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            onClick = onShowEnroll
-                        ) { Text("Enroll new device") }
+                            kind = KraniumButtonKind.OUTLINE
+                        )
                     }
-                    OutlinedButton(
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        onClick = onShowJoin
-                    ) { Text("Join via QR") }
+                    KraniumButton(
+                        text = "Join via QR",
+                        onClick = onShowJoin,
+                        kind = KraniumButtonKind.OUTLINE
+                    )
                 }
 
                 HorizontalDivider(
@@ -5230,37 +4548,30 @@ private fun SettingsPage(
                     exit = shrinkVertically() + fadeOut()
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
+                        KraniumTextField(
                             value = hubUrl,
                             onValueChange = onHubUrl,
-                            label = { Text("Hub URL (ws://host:port/ws)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            label = "Hub URL (ws://host:port/ws)"
                         )
-                        OutlinedTextField(
+                        KraniumTextField(
                             value = deviceId,
                             onValueChange = onDeviceId,
-                            label = { Text("Device ID") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            label = "Device ID"
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(
-                                enabled = ready,
-                                onClick = onSaveConnect
-                            ) {
-                                Text("Save & connect")
-                            }
+                            KraniumButton(
+                                text = "Save & connect",
+                                onClick = onSaveConnect,
+                                enabled = ready
+                            )
                             // Destructive: error-toned, separated from
                             // the primary connect action.
-                            OutlinedButton(
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
-                                ),
-                                onClick = onDisconnect
-                            ) {
-                                Text("Disconnect")
-                            }
+                            KraniumButton(
+                                text = "Disconnect",
+                                onClick = onDisconnect,
+                                destructive = true,
+                                kind = KraniumButtonKind.OUTLINE
+                            )
                         }
                     }
                 }
@@ -5289,7 +4600,7 @@ private fun SettingsPage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    KraniumSwitch(
                         checked = autoSync,
                         onCheckedChange = { on -> onAutoSync(on) }
                     )
@@ -5300,10 +4611,12 @@ private fun SettingsPage(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        onClick = onOpenA11y
-                    ) { Text("Open accessibility settings") }
+                    KraniumButton(
+                        text = "Open accessibility settings",
+                        onClick = onOpenA11y,
+                        modifier = Modifier.fillMaxWidth(),
+                        kind = KraniumButtonKind.OUTLINE
+                    )
                 }
 
                 HorizontalDivider(
@@ -5331,7 +4644,7 @@ private fun SettingsPage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    KraniumSwitch(
                         checked = mirrorOn,
                         onCheckedChange = { on -> onMirror(on) }
                     )
@@ -5342,10 +4655,12 @@ private fun SettingsPage(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        onClick = onOpenNotifAccess
-                    ) { Text("Open notification access") }
+                    KraniumButton(
+                        text = "Open notification access",
+                        onClick = onOpenNotifAccess,
+                        modifier = Modifier.fillMaxWidth(),
+                        kind = KraniumButtonKind.OUTLINE
+                    )
                 }
 
                 HorizontalDivider(
@@ -5376,15 +4691,19 @@ private fun SettingsPage(
                     }
                 }
                 if (screenActive) {
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        onClick = onStopScreen
-                    ) { Text("Stop screen sharing") }
+                    KraniumButton(
+                        text = "Stop screen sharing",
+                        onClick = onStopScreen,
+                        modifier = Modifier.fillMaxWidth(),
+                        kind = KraniumButtonKind.OUTLINE
+                    )
                 } else {
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        onClick = onShareScreen
-                    ) { Text("Share screen (system prompt)") }
+                    KraniumButton(
+                        text = "Share screen (system prompt)",
+                        onClick = onShareScreen,
+                        modifier = Modifier.fillMaxWidth(),
+                        kind = KraniumButtonKind.OUTLINE
+                    )
                 }
                 Text(
                     "Remote control needs the accessibility service (above). Screen sharing needs the system capture dialog; on EMUI also allow background activity + battery unrestricted for Mastermind.",

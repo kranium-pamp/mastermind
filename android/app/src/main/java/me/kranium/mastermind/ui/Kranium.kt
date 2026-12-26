@@ -1,0 +1,864 @@
+package me.kranium.mastermind.ui
+
+// Task 3.10 (v0.23.0) — Kranium UI kit.
+// Hand-built components on Box/Canvas/Modifier only: no Material Button,
+// Switch, Slider, AlertDialog, TextField or Chip. The look is subtle
+// glassmorphism for the dark palettes (phonebox / amoled / depth) and soft
+// neumorphic cards for the light palette, chosen by the palette's `neo` flag.
+// Android 10 works: everything is gradients + borders, no RenderEffect.
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.util.Locale
+
+// --- palette tokens (moved here in v0.23.0 so the kit owns the look) --------
+
+data class ThemePalette(
+    val id: String,
+    val name: String,
+    val blurb: String,
+    val bg: Color,
+    val card: Color,
+    val border: Color,
+    val track: Color,
+    val text: Color,
+    val muted: Color,
+    val accent: Color,
+    val cpu: Color,
+    val ram: Color,
+    val net: Color,
+    val disk: Color,
+    val green: Color,
+    val amber: Color,
+    val isLight: Boolean = false,
+    val onAccent: Color = Color(0xFFFFFFFF),
+    val gradientTop: Color? = null,
+    val gradientBottom: Color? = null,
+    val glass: Boolean = false,
+    val neo: Boolean = false,
+)
+
+object ThemePalettes {
+    // PhoneBox — near-black green-tinted bg, hot pink accent, glass cards.
+    val phonebox = ThemePalette(
+        id = "phonebox", name = "PhoneBox", blurb = "Near-black, hot pink",
+        bg = Color(0xFF0B100E), card = Color(0xFF161C19), border = Color(0xFF232B26),
+        track = Color(0xFF1F2723), text = Color(0xFFFFFFFF), muted = Color(0xFF8B938F),
+        accent = Color(0xFFFF4D8F), cpu = Color(0xFFFF4D8F), ram = Color(0xFFB79CFF),
+        net = Color(0xFF3DD6C6), disk = Color(0xFFA9C7FF),
+        green = Color(0xFF6EE7A0), amber = Color(0xFFFFB454), glass = true,
+    )
+    // AMOLED — pure black, true-black cards, same pink accent, glass cards.
+    val amoled = ThemePalette(
+        id = "amoled", name = "AMOLED", blurb = "True black, battery saver",
+        bg = Color(0xFF000000), card = Color(0xFF0A0A0A), border = Color(0xFF1E1E1E),
+        track = Color(0xFF151515), text = Color(0xFFFFFFFF), muted = Color(0xFF9A9AA0),
+        accent = Color(0xFFFF4D8F), cpu = Color(0xFFFF4D8F), ram = Color(0xFFB79CFF),
+        net = Color(0xFF3DD6C6), disk = Color(0xFFA9C7FF),
+        green = Color(0xFF6EE7A0), amber = Color(0xFFFFB454), glass = true,
+    )
+    // Neumorphism — light soft-surface theme: same-colour cards lifted by soft
+    // dual shadows (dark below, white highlight border), blue accent.
+    val neumorphism = ThemePalette(
+        id = "neumorphism", name = "Neumorphism", blurb = "Soft light, blue accent",
+        bg = Color(0xFFE6E9EF), card = Color(0xFFE6E9EF), border = Color(0xFFFFFFFF),
+        track = Color(0xFFD5DAE3), text = Color(0xFF2A2F36), muted = Color(0xFF5F6673),
+        accent = Color(0xFF3B82F6), cpu = Color(0xFF3B82F6), ram = Color(0xFF7C3AED),
+        net = Color(0xFF0D9488), disk = Color(0xFF2563EB),
+        green = Color(0xFF16A34A), amber = Color(0xFFB45309),
+        isLight = true, onAccent = Color(0xFFFFFFFF), neo = true,
+    )
+    // Depth — deep navy vertical gradient with translucent glass cards.
+    val depth = ThemePalette(
+        id = "depth", name = "Depth", blurb = "Navy gradient, glass cards",
+        bg = Color(0xFF0A1224), card = Color(0x14FFFFFF), border = Color(0x24FFFFFF),
+        track = Color(0x1FFFFFFF), text = Color(0xFFF8FAFC), muted = Color(0xFF94A3B8),
+        accent = Color(0xFF22D3EE), cpu = Color(0xFF22D3EE), ram = Color(0xFFA78BFA),
+        net = Color(0xFF34D399), disk = Color(0xFF60A5FA),
+        green = Color(0xFF34D399), amber = Color(0xFFFBBF24),
+        gradientTop = Color(0xFF0A1224), gradientBottom = Color(0xFF0F1B33), glass = true,
+    )
+    val all = listOf(phonebox, amoled, neumorphism, depth)
+    fun byId(id: String?): ThemePalette = all.firstOrNull { it.id == id } ?: phonebox
+}
+
+object Pb {
+    private var pal by mutableStateOf(ThemePalettes.phonebox)
+    fun apply(p: ThemePalette) { pal = p }
+    val Palette get() = pal
+    val Bg get() = pal.bg
+    val Card get() = pal.card
+    val Border get() = pal.border
+    val Track get() = pal.track
+    val Muted get() = pal.muted
+    val Text get() = pal.text
+    val Pink get() = pal.accent
+    val Teal get() = pal.net
+    val Green get() = pal.green
+    val Lavender get() = pal.ram
+    val Amber get() = pal.amber
+    val Blue get() = pal.disk
+    val OnAccent get() = pal.onAccent
+    val Neo get() = pal.neo
+    val Glass get() = pal.glass
+    val IsLight get() = pal.isLight
+}
+
+// --- surface ----------------------------------------------------------------
+
+/** App background: dark canvas + two soft radial glows (accent 0.10, secondary
+ *  0.06) — no RenderEffect, so Android 10 renders it too. Depth keeps its
+ *  vertical navy gradient under the glows; neumorphism stays flat light. */
+@Composable
+fun GlassSurface(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    val pal = Pb.Palette
+    Box(modifier = modifier.background(pal.bg)) {
+        if (!pal.isLight) {
+            Canvas(Modifier.fillMaxSize()) {
+                val top = pal.gradientTop
+                if (top != null) {
+                    drawRect(
+                        Brush.verticalGradient(listOf(top, pal.gradientBottom ?: pal.bg))
+                    )
+                }
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(pal.accent.copy(alpha = 0.10f), Color.Transparent),
+                        center = Offset(size.width * 0.92f, size.height * 0.04f),
+                        radius = size.width * 0.85f
+                    )
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(pal.net.copy(alpha = 0.06f), Color.Transparent),
+                        center = Offset(size.width * 0.02f, size.height * 0.58f),
+                        radius = size.width * 0.95f
+                    )
+                )
+            }
+        }
+        content()
+    }
+}
+
+/** Subtle frosted card: white 0.065→0.03 vertical gradient, 1dp white 0.09
+ *  border, 24dp radius, top inner highlight, soft shadow, optional accent
+ *  corner glow. Press = scale 0.985 + brighter border. Neumorphism swaps the
+ *  gradient for the flat card colour + a soft dual shadow + white border. */
+@Composable
+fun GlassCard(
+    modifier: Modifier = Modifier,
+    accent: Color? = null,
+    onClick: (() -> Unit)? = null,
+    contentPadding: Dp = 16.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val pal = Pb.Palette
+    val shape = RoundedCornerShape(24.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by if (onClick != null) {
+        interaction.collectIsPressedAsState()
+    } else {
+        remember { mutableStateOf(false) }
+    }
+    val scale by animateFloatAsState(if (pressed) 0.985f else 1f, label = "glassPress")
+    val borderColor = when {
+        pal.neo && pressed -> Color(0xFFFFFFFF)
+        pal.neo -> Color(0xCCFFFFFF)
+        pressed -> accent?.copy(alpha = 0.55f) ?: Color.White.copy(alpha = 0.22f)
+        else -> Color.White.copy(alpha = 0.09f)
+    }
+    val bgBrush = if (pal.neo) {
+        Brush.verticalGradient(listOf(pal.card, pal.card))
+    } else {
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.065f), Color.White.copy(alpha = 0.03f)))
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .then(
+                if (pal.neo) Modifier.shadow(
+                    10.dp, shape, clip = false,
+                    ambientColor = Color(0x40202A3A), spotColor = Color(0x55202A3A)
+                ) else Modifier.shadow(
+                    10.dp, shape, clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.35f),
+                    spotColor = Color.Black.copy(alpha = 0.35f)
+                )
+            )
+            .clip(shape)
+            .background(bgBrush)
+            .then(
+                if (accent != null && !pal.neo) Modifier.drawBehind {
+                    drawRect(
+                        Brush.radialGradient(
+                            colors = listOf(accent.copy(alpha = 0.10f), Color.Transparent),
+                            center = Offset(size.width, 0f),
+                            radius = size.width * 0.72f
+                        )
+                    )
+                } else Modifier
+            )
+            .border(1.dp, borderColor, shape)
+            .then(
+                if (onClick != null) Modifier.clickable(
+                    interactionSource = interaction, indication = null
+                ) { onClick() } else Modifier
+            )
+    ) {
+        if (!pal.neo) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 1.dp, start = 22.dp, end = 22.dp)
+                    .height(1.dp)
+                    .background(Color.White.copy(alpha = 0.12f))
+            )
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content
+        )
+    }
+}
+
+// --- buttons ----------------------------------------------------------------
+
+enum class KraniumButtonKind { FILLED, OUTLINE }
+
+@Composable
+fun KraniumButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    kind: KraniumButtonKind = KraniumButtonKind.FILLED,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+    leading: String? = null,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.97f else 1f, label = "btnPress")
+    val shape = RoundedCornerShape(999.dp)
+    val bg = when {
+        destructive -> Pb.Pink.copy(alpha = 0.16f)
+        kind == KraniumButtonKind.FILLED -> Pb.Pink
+        else -> Color.Transparent
+    }
+    val fg = when {
+        destructive -> Pb.Pink
+        kind == KraniumButtonKind.FILLED -> Pb.OnAccent
+        else -> Pb.Text
+    }
+    val borderColor = when {
+        destructive -> Pb.Pink.copy(alpha = 0.35f)
+        kind == KraniumButtonKind.FILLED -> Color.Transparent
+        else -> Color.White.copy(alpha = 0.16f)
+    }
+    Box(
+        modifier = modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (enabled) 1f else 0.45f }
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, borderColor, shape)
+            .then(
+                if (enabled) Modifier.clickable(
+                    interactionSource = interaction, indication = null
+                ) { onClick() } else Modifier
+            )
+            .padding(horizontal = 18.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            (if (leading != null) "$leading " else "") + text,
+            color = fg,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun KraniumIconButton(
+    glyph: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Pb.Text,
+    size: Dp = 40.dp,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = CircleShape
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(Color.White.copy(alpha = if (pressed) 0.14f else 0.07f))
+            .border(1.dp, Color.White.copy(alpha = if (pressed) 0.24f else 0.10f), shape)
+            .clickable(interactionSource = interaction, indication = null) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(glyph, color = tint, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+// --- controls ---------------------------------------------------------------
+
+/** Custom animated switch: 48x28 track, 24dp knob, accent glow when on. */
+@Composable
+fun KraniumSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val track by animateColorAsState(
+        if (checked) Pb.Pink else Pb.Track, tween(180), label = "swTrack"
+    )
+    val knobX by animateDpAsState(if (checked) 22.dp else 2.dp, tween(180), label = "swKnob")
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = modifier
+            .size(width = 48.dp, height = 28.dp)
+            .then(
+                if (checked) Modifier.shadow(
+                    8.dp, shape, clip = false, ambientColor = Pb.Pink, spotColor = Pb.Pink
+                ) else Modifier
+            )
+            .clip(shape)
+            .background(track)
+            .border(
+                1.dp,
+                if (checked) Pb.Pink.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.10f),
+                shape
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(start = knobX)
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(if (checked) Pb.OnAccent else Color.White.copy(alpha = 0.9f))
+        )
+    }
+}
+
+/** Thin glass slider (0..1). Tap or drag anywhere on the track. */
+@Composable
+fun KraniumSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = Pb.Pink,
+) {
+    var width by remember { mutableStateOf(1f) }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { off ->
+                    if (size.width > 0) onValueChange((off.x / size.width).coerceIn(0f, 1f))
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    if (size.width > 0) onValueChange((change.position.x / size.width).coerceIn(0f, 1f))
+                }
+            }
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            width = size.width
+            val h = size.height
+            val cy = h / 2f
+            val trackH = 6.dp.toPx()
+            drawRoundRect(
+                color = Pb.Track,
+                topLeft = Offset(0f, cy - trackH / 2f),
+                size = Size(size.width, trackH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackH / 2f)
+            )
+            val x = size.width * value.coerceIn(0f, 1f)
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(0f, cy - trackH / 2f),
+                size = Size(x.coerceAtLeast(trackH), trackH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackH / 2f)
+            )
+            drawCircle(color = color.copy(alpha = 0.22f), radius = 12.dp.toPx(), center = Offset(x, cy))
+            drawCircle(color = color, radius = 7.dp.toPx(), center = Offset(x, cy))
+            drawCircle(color = Color.White, radius = 3.dp.toPx(), center = Offset(x, cy))
+        }
+    }
+}
+
+@Composable
+fun KraniumChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: String? = null,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = modifier
+            .then(
+                if (selected) Modifier.shadow(
+                    8.dp, shape, clip = false,
+                    ambientColor = Pb.Pink.copy(alpha = 0.5f), spotColor = Pb.Pink.copy(alpha = 0.5f)
+                ) else Modifier
+            )
+            .clip(shape)
+            .background(if (selected) Pb.Pink.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f))
+            .border(
+                1.dp,
+                if (selected) Pb.Pink.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f),
+                shape
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (!icon.isNullOrBlank()) {
+            Text(icon, fontSize = 13.sp, color = if (selected) Pb.Pink else Pb.Muted)
+        }
+        Text(
+            text,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) Pb.Pink else Pb.Text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** Segmented pill toggle — light active pill on a dark track. */
+@Composable
+fun KraniumSegmented(
+    options: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Pb.Track)
+            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(999.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        options.forEachIndexed { i, label ->
+            val sel = i == selected
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (sel) Pb.Text else Color.Transparent)
+                    .clickable { onSelect(i) }
+                    .padding(horizontal = 14.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    label.uppercase(Locale.US),
+                    color = if (sel) Pb.Bg else Pb.Muted,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp
+                )
+            }
+        }
+    }
+}
+
+/** Glass text input — BasicTextField inside a rounded glass field. */
+@Composable
+fun KraniumTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    label: String? = null,
+    singleLine: Boolean = true,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (label != null) {
+            Text(
+                label.uppercase(Locale.US),
+                fontSize = 10.sp,
+                letterSpacing = 1.sp,
+                color = Pb.Muted,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.05f))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            if (value.isEmpty() && placeholder.isNotEmpty()) {
+                Text(placeholder, color = Pb.Muted.copy(alpha = 0.7f), fontSize = 14.sp)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                textStyle = TextStyle(color = Pb.Text, fontSize = 14.sp),
+                cursorBrush = SolidColor(Pb.Pink),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+// --- dialog -----------------------------------------------------------------
+
+/** Glass modal: custom scrim fade + slide-in card. No Material AlertDialog. */
+@Composable
+fun KraniumDialog(
+    onDismiss: () -> Unit,
+    title: String,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var shown by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { shown = true }
+    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(180), label = "dlgAlpha")
+    val slide by animateDpAsState(if (shown) 0.dp else 24.dp, tween(220), label = "dlgSlide")
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f * alpha))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(modifier = Modifier.graphicsLayer { translationY = slide.value * 3f }) {
+                GlassCard(accent = Pb.Pink) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Pb.Text
+                    )
+                    content()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = actions
+                    )
+                }
+            }
+        }
+    }
+}
+
+// --- navigation -------------------------------------------------------------
+
+data class NavItem(val label: String, val glyph: String)
+
+/** Floating glass pill nav: 5 tabs, active = accent pill + glow + label. */
+@Composable
+fun KraniumNav(
+    items: List<NavItem>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .then(
+                if (Pb.Neo) Modifier.shadow(
+                    8.dp, shape, clip = false,
+                    ambientColor = Color(0x33202A3A), spotColor = Color(0x44202A3A)
+                ) else Modifier.shadow(
+                    12.dp, shape, clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.4f),
+                    spotColor = Color.Black.copy(alpha = 0.4f)
+                )
+            )
+            .clip(shape)
+            .background(Color.White.copy(alpha = if (Pb.Neo) 0f else 0.06f))
+            .then(
+                if (Pb.Neo) Modifier.background(Pb.Card) else Modifier
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+            .padding(6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items.forEachIndexed { i, item ->
+            val sel = i == selected
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (sel) Pb.Pink.copy(alpha = 0.16f) else Color.Transparent)
+                    .clickable { onSelect(i) }
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(item.glyph, fontSize = 16.sp, color = if (sel) Pb.Pink else Pb.Muted)
+                Text(
+                    item.label,
+                    fontSize = 10.sp,
+                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                    color = if (sel) Pb.Pink else Pb.Muted
+                )
+                Box(
+                    Modifier
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(if (sel) Pb.Pink else Color.Transparent)
+                )
+            }
+        }
+    }
+}
+
+// --- atoms ------------------------------------------------------------------
+
+@Composable
+fun Eyebrow(text: String, color: Color = Pb.Pink, modifier: Modifier = Modifier) {
+    Text(
+        text.uppercase(Locale.US),
+        modifier = modifier,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.Bold,
+            fontStyle = FontStyle.Italic,
+            letterSpacing = 1.1.sp,
+            fontSize = 11.sp
+        ),
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+fun PillBar(frac: Float, color: Color, modifier: Modifier = Modifier, height: Dp = 4.dp) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(999.dp))
+            .background(Pb.Track)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(frac.coerceIn(0f, 1f))
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(999.dp))
+                .background(color)
+        )
+    }
+}
+
+private val AvatarPalette = listOf(
+    Color(0xFFA8E6CF), Color(0xFFFFD3B6), Color(0xFFB5D6FF), Color(0xFFE0C3FC),
+    Color(0xFFFFF3B0), Color(0xFFB2F7EF), Color(0xFFFFC9DE), Color(0xFFC7F0BD)
+)
+
+fun avatarColor(name: String): Color {
+    var h = 0
+    for (c in name) h = (h * 31 + c.code) and 0x7FFFFFFF
+    return AvatarPalette[h % AvatarPalette.size]
+}
+
+@Composable
+fun LetterAvatar(name: String, size: Dp = 32.dp) {
+    Box(
+        modifier = Modifier.size(size).clip(CircleShape).background(avatarColor(name)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            name.trim().take(1).uppercase(Locale.US).ifBlank { "?" },
+            color = Color(0xFF0B100E),
+            fontWeight = FontWeight.Bold,
+            fontSize = (size.value * 0.45f).sp
+        )
+    }
+}
+
+/** Sparkline — smooth cubic line + gradient fill + a dot on the last point. */
+@Composable
+fun Sparkline(values: List<Float>, color: Color, modifier: Modifier = Modifier) {
+    if (values.size < 2) return
+    Canvas(modifier = modifier.fillMaxWidth().height(36.dp)) {
+        val maxV = values.maxOrNull() ?: 1f
+        val minV = values.minOrNull() ?: 0f
+        val span = (maxV - minV).coerceAtLeast(0.0001f)
+        val w = size.width
+        val h = size.height
+        val pts = values.mapIndexed { i, v ->
+            val x = w * i / (values.size - 1).toFloat()
+            val y = h - (h * 0.86f) * ((v - minV) / span) - h * 0.07f
+            Offset(x, y)
+        }
+        val line = Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            for (i in 1 until pts.size) {
+                val prev = pts[i - 1]
+                val cur = pts[i]
+                val midX = (prev.x + cur.x) / 2f
+                cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+            }
+        }
+        val fill = Path().apply {
+            addPath(line)
+            lineTo(pts.last().x, h)
+            lineTo(pts.first().x, h)
+            close()
+        }
+        drawPath(
+            fill,
+            Brush.verticalGradient(
+                listOf(color.copy(alpha = 0.34f), color.copy(alpha = 0.0f)),
+                startY = 0f, endY = h
+            )
+        )
+        drawPath(
+            line, color,
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawCircle(color = color.copy(alpha = 0.28f), radius = 5.dp.toPx(), center = pts.last())
+        drawCircle(color = color, radius = 2.5.dp.toPx(), center = pts.last())
+    }
+}
+
+/** Circular progress with a rounded cap + muted track. */
+@Composable
+fun RingGauge(
+    frac: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 64.dp,
+    stroke: Dp = 7.dp,
+    label: String? = null,
+) {
+    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val sw = stroke.toPx()
+            val inset = sw / 2f
+            val arcSize = Size(this.size.width - sw, this.size.height - sw)
+            val topLeft = Offset(inset, inset)
+            drawArc(
+                color = Pb.Track, startAngle = -90f, sweepAngle = 360f, useCenter = false,
+                topLeft = topLeft, size = arcSize,
+                style = Stroke(width = sw, cap = StrokeCap.Round)
+            )
+            drawArc(
+                color = color, startAngle = -90f,
+                sweepAngle = 360f * frac.coerceIn(0f, 1f), useCenter = false,
+                topLeft = topLeft, size = arcSize,
+                style = Stroke(width = sw, cap = StrokeCap.Round)
+            )
+        }
+        if (label != null) {
+            Text(label, color = Pb.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/** Label + right-aligned bold value + thin coloured bar (metric rows). */
+@Composable
+fun StatRow(label: String, value: String, frac: Float, color: Color) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label.uppercase(Locale.US),
+                fontSize = 11.sp,
+                letterSpacing = 1.sp,
+                color = Pb.Muted,
+                modifier = Modifier.weight(1f)
+            )
+            Text(value, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Pb.Text)
+        }
+        PillBar(frac, color)
+    }
+}

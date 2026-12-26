@@ -798,3 +798,56 @@ The rest of the payload shapes are unchanged.
   and processes total CPU.
 - Templates: editor → Templates → Replace / Append (confirm dialog).
 - Settings → Appearance: four palette cards with a live mini preview.
+
+## v1.16 (additive — Task 3.10: glass UI kit + HA-style edit mode)
+
+### REST — `POST /widgets/layout` (can_enroll, single transaction)
+
+The atomic save behind the on-device edit mode. Body:
+
+```json
+{
+  "pages":   [{ "id": 0, "name": "Home", "icon": "⌂", "position": 0 }],
+  "widgets": [{ "id": "clip", "page": 0, "position": 0, "size": "wide", "config": {} }]
+}
+```
+
+- `pages`: upserted. An existing `id` updates `name`/`icon`/`position`; a
+  missing `id` is **created with that id** (so widgets in the same request can
+  reference a brand-new page); an omitted `id` is auto-allocated. `name`
+  1..40 chars, `icon` ≤8 chars, `position` integer 0..999.
+- `widgets`: every entry must name an existing widget id → unknown id is
+  `404 unknown widget id: <id>`. `page` must be an existing page id or one
+  created in the same request; `size` must be `sm|md|wide` (`400` otherwise);
+  `position` integer 0..9999; optional `config` is validated like
+  `PATCH /widgets/:id` (`config.color` hex, `config.icon` 1..8 chars).
+- Widgets **not listed are kept** — layout never deletes. Delete stays an
+  explicit `DELETE /widgets/:id` (and `DELETE /pages/:id` for pages).
+- Everything runs in one SQLite transaction: any validation error rolls the
+  whole layout back. Response: `{ok: true, pages: [...], widgets: [...]}` (the
+  full ordered layout, same row shapes as `GET /pages` + `GET /widgets`).
+- `PATCH /widgets/:id` already accepts `size` (unchanged, verified).
+
+### Android (v0.23.0, versionCode 26)
+
+- New package `me.kranium.mastermind.ui` (`Kranium.kt`): hand-built kit on
+  Box/Canvas/Modifier only — `GlassSurface`, `GlassCard`, `KraniumButton`,
+  `KraniumIconButton`, `KraniumSwitch`, `KraniumSlider`, `KraniumChip`,
+  `KraniumSegmented`, `KraniumDialog`, `KraniumNav`, `KraniumTextField`,
+  `Eyebrow`, `PillBar`, `LetterAvatar`, `Sparkline`, `RingGauge`, `StatRow`.
+  No Material Button/Switch/Slider/AlertDialog/TextField/Chip in the main
+  surfaces. Dark palettes (phonebox / amoled / depth) get glass cards
+  (white 0.065→0.03 gradient, 1dp white 0.09 border, 24dp radius, top inner
+  highlight, accent corner glow, press scale 0.985); neumorphism keeps the
+  soft-shadow card style. The surface draws two radial glows (accent 0.10,
+  secondary 0.06) — no RenderEffect, so Android 10 renders it.
+- Edit mode: panel header pencil chip (`Edit`) or long-press the grid (only
+  `can_enroll`). Pages strip (chips, current highlighted, tap current →
+  rename/icon/order/delete, `+ Add`), editable tiles with a drag handle
+  (long-press drag reorder, haptic), size cycle `sm → md → wide`, ✎ widget
+  sheet (title, 8 colour swatches + none, icon glyph, delete), `+ Add widget`
+  catalog (search + requires hints), Undo (20-step local history) and Done
+  (POST /widgets/layout + explicit create/delete for new/removed widgets,
+  saving state, error keeps edits and allows retry). Outside edit mode the
+  panel is read-only: swipe pages, pull-to-refresh, 15 s poll, tap
+  navigation, approval overlay.

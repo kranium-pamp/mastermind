@@ -2495,6 +2495,113 @@ app.delete('/pages/:id', { preHandler: [deviceAuth, requireEnroller] }, async (r
   return { ok: true, id, moved_to: target, pages: listPagesStmt.all().map(pageRow) };
 });
 
+// Task 3.10 (v0.23.0): atomic layout save for the on-device edit mode.
+// {pages:[{id?, name, icon?, position}], widgets:[{id, page, position, size, config?}]}
+// — pages are upserted (a missing id is created with that id, an omitted id is
+// auto-allocated), widgets are updated in place. Widgets NOT listed are kept
+// (delete stays an explicit DELETE); unknown widget ids are 404. One SQLite
+// transaction: any validation error rolls back the whole layout.
+app.post('/widgets/layout', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {
+  const b = req.body || {};
+  const pagesIn = b.pages === undefined ? [] : b.pages;
+  const widgetsIn = b.widgets === undefined ? [] : b.widgets;
+  if (!Array.isArray(pagesIn)) return reply.code(400).send({ error: 'pages must be an array' });
+  if (!Array.isArray(widgetsIn)) return reply.code(400).send({ error: 'widgets must be an array' });
+  if (pagesIn.length > 100) return reply.code(400).send({ error: 'too many pages (max 100)' });
+  if (widgetsIn.length > 200) return reply.code(400).send({ error: 'too many widgets (max 200)' });
+
+  const existingPages = new Map(listPagesStmt.all().map(p => [p.id, p]));
+  const pageIds = new Set(existingPages.keys());
+  const pagePlan = [];
+  for (const p of pagesIn) {
+    if (!isPlainObject(p)) return reply.code(400).send({ error: 'page must be an object' });
+    let id = p.id;
+    if (id !== undefined) {
+      if (!Number.isInteger(id) || id < 0 || id > 9999) {
+        return reply.code(400).send({ error: 'page id must be an integer (0..9999)' });
+      }
+      pageIds.add(id);
+    }
+    const existing = id !== undefined ? existingPages.get(id) : null;
+    const name = p.name !== undefined
+      ? (typeof p.name === 'string' ? p.name.trim() : '')
+      : (existing ? existing.name : '');
+    if (!name || name.length > 40) {
+      return reply.code(400).send({ error: 'page name must be a string (1..40 chars)' });
+    }
+    const icon = p.icon !== undefined
+      ? (typeof p.icon === 'string' ? p.icon.trim() : null)
+      : (existing ? (existing.icon || '') : '');
+    if (icon === null || [...icon].length > 8) {
+      return reply.code(400).send({ error: 'page icon must be a short glyph (0..8 chars)' });
+    }
+    const position = p.position !== undefined ? p.position
+      : (existing ? existing.position : null);
+    if (position !== null && (!Number.isInteger(position) || position < 0 || position > 999)) {
+      return reply.code(400).send({ error: 'page position must be an integer (0..999)' });
+    }
+    pagePlan.push({ id: id === undefined ? null : id, name, icon, position });
+  }
+
+  const widgetPlan = [];
+  for (const w of widgetsIn) {
+    if (!isPlainObject(w)) return reply.code(400).send({ error: 'widget must be an object' });
+    if (typeof w.id !== 'string' || !w.id) {
+      return reply.code(400).send({ error: 'widget id must be a non-empty string' });
+    }
+    const row = getWidgetStmt.get(w.id);
+    if (!row) return reply.code(404).send({ error: `unknown widget id: ${w.id}` });
+    const page = w.page !== undefined ? w.page : row.page;
+    if (!Number.isInteger(page) || !pageIds.has(page)) {
+      return reply.code(400).send({ error: 'page must be an existing page id' });
+    }
+    const position = w.position !== undefined ? w.position : row.position;
+    if (!Number.isInteger(position) || position < 0 || position > 9999) {
+      return reply.code(400).send({ error: 'widget position must be an integer (0..9999)' });
+    }
+    const size = w.size !== undefined ? w.size : row.size;
+    if (!WIDGET_SIZES.has(size)) {
+      return reply.code(400).send({ error: "size must be 'sm', 'md' or 'wide'" });
+    }
+    let configStr = row.config;
+    if (w.config !== undefined) {
+      const cfgErr = widgetConfigError(w.config);
+      if (cfgErr) return reply.code(400).send({ error: cfgErr });
+      configStr = JSON.stringify(w.config);
+    }
+    widgetPlan.push({ id: w.id, page, position, size, config: configStr });
+  }
+
+  const result = db.transaction(() => {
+    const insPage = db.prepare('INSERT INTO pages (id, name, icon, position) VALUES (?, ?, ?, ?)');
+    const updPage = db.prepare('UPDATE pages SET name = ?, icon = ?, position = ? WHERE id = ?');
+    for (const p of pagePlan) {
+      const existing = p.id !== null ? existingPages.get(p.id) : null;
+      const pos = p.position !== null ? p.position
+        : db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS m FROM pages').get().m;
+      if (p.id !== null && existing) {
+        updPage.run(p.name, p.icon, pos, p.id);
+      } else {
+        const id = p.id !== null ? p.id
+          : db.prepare('SELECT COALESCE(MAX(id), -1) + 1 AS m FROM pages').get().m;
+        insPage.run(id, p.name, p.icon, pos);
+      }
+    }
+    const updWidget = db.prepare(
+      'UPDATE widgets SET page = ?, position = ?, size = ?, config = ? WHERE id = ?');
+    for (const w of widgetPlan) {
+      updWidget.run(w.page, w.position, w.size, w.config, w.id);
+    }
+    return {
+      pages: listPagesStmt.all().map(pageRow),
+      widgets: listWidgets.all().map(widgetRow),
+    };
+  })();
+  invalidateWidgetData();
+  app.log.info({ by: req.device, pages: pagePlan.length, widgets: widgetPlan.length }, 'layout saved');
+  return { ok: true, pages: result.pages, widgets: result.widgets };
+});
+
 app.get('/settings/theme', { preHandler: deviceAuth }, async () => ({ theme: getTheme() }));
 
 app.put('/settings/theme', { preHandler: [deviceAuth, requireEnroller] }, async (req, reply) => {

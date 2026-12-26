@@ -447,6 +447,47 @@ object Widgets {
     } catch (e: Exception) {
         e.message
     }
+
+    /** Task 3.10 (v0.23.0): POST /widgets with size + config, returning the
+     *  new widget id. Pair(id, error) — exactly one is non-null. */
+    fun createEx(
+        ctx: Context, type: String, title: String?, page: Int = 0,
+        size: String? = null, config: JSONObject? = null,
+    ): Pair<String?, String?> = try {
+        val cfg = ConfigStore.load(ctx)
+        val body = JSONObject().put("type", type)
+        if (!title.isNullOrBlank()) body.put("title", title)
+        body.put("page", page)
+        if (size != null) body.put("size", size)
+        if (config != null) body.put("config", config)
+        val out = call(
+            ctx,
+            Request.Builder().url(cfg.httpBase() + "/widgets")
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+        )
+        JSONObject(out).optJSONObject("widget")?.optString("id") to null
+    } catch (e: Exception) {
+        null to (e.message ?: "create failed")
+    }
+
+    /** Task 3.10: POST /widgets/layout — atomic pages + widget layout save.
+     *  `pages` / `widgets` are already-shaped JSON objects. Null on success. */
+    fun layout(ctx: Context, pages: List<JSONObject>, widgets: List<JSONObject>): String? = try {
+        val cfg = ConfigStore.load(ctx)
+        val pArr = JSONArray(); for (p in pages) pArr.put(p)
+        val wArr = JSONArray(); for (w in widgets) wArr.put(w)
+        call(
+            ctx,
+            Request.Builder().url(cfg.httpBase() + "/widgets/layout")
+                .post(JSONObject().put("pages", pArr).put("widgets", wArr).toString()
+                    .toRequestBody("application/json".toMediaType()))
+                .build()
+        )
+        null
+    } catch (e: Exception) {
+        e.message
+    }
 }
 
 // --- Task 3.9 (v0.22.0): dashboard pages, theme + templates --------------------
